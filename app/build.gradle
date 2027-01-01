@@ -6,8 +6,8 @@ android {
         applicationId 'app.fieldtranslate'
         minSdk 28
         targetSdk 34
-        versionCode 6
-        versionName '0.6-test'
+        versionCode 7
+        versionName '0.7-test'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
@@ -15,6 +15,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     androidResources { noCompress += 'zip' }
+    sourceSets.main.kotlin.srcDir '../private/vox/src'
+    sourceSets.main.jniLibs.srcDir '../private/vox/jni'
     packaging { jniLibs { excludes += ['lib/x86/**','lib/x86_64/**','lib/armeabi-v7a/**'] } }
 }
 dependencies {
@@ -34,6 +36,9 @@ dependencies {
 }
 tasks.register('verifySpeechModels') {
     doLast {
+        if (!rootProject.file('private/vox/src/MachineTranslation.kt').isFile() ||
+            !['vox-ort','vox-mt'].every { rootProject.file("private/vox/jni/arm64-v8a/lib${it}.so").isFile() })
+            throw new GradleException("Run python prepare-vox.py before building")
         if (!rootProject.file('private/pack/sherpa.aar').isFile() || !rootProject.file('private/moon-runtime.aar').isFile())
             throw new GradleException("Run python prepare-offline.py before building")
         ['en-us-0.15', 'ko-0.22'].each { model ->

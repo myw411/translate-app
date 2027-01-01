@@ -250,8 +250,8 @@ class MainActivity : ComponentActivity() {
             heading(header,"통역").layoutParams = weight()
             button(header,"모델 선택",compact=true) { chooseProfile() }
             val selected = Profile.selected(ctx)
-            label(body,if (selected == Profile.LECTURE && talk) "대화 · 빠른 번역과 용어집"
-                else selected.title,13,false,Ink.soft)
+            label(body,if (selected.lecture && (talk || korean)) "빠른 번역과 용어집 · 영어 강의에서만 고급 자막 사용"
+                else (selected.ordinal+1).toString() + "번 · " + selected.title,13,false,Ink.soft)
             val modes = row(body)
             fun select(t: Boolean) {
                 if (ListeningService.active || requestMic) { toast("듣기를 중지한 뒤 전환하세요."); return }

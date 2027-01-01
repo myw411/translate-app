@@ -6,7 +6,7 @@ internal data class CaptionChoice(
     fun saved() = listOf(warning,body,hints).filter { it.isNotBlank() }.joinToString("\n")
 }
 
-internal class LectureText(private val glossary: Glossary) {
+internal class LectureText(private val glossary: Glossary, private val engineName: String = "OPUS") {
     private val filler = Regex("""(?i)(?:^|(?<=,\s))(?:uh+|um+|erm+|you know|I mean),\s+""")
     private val hesitation = Regex("""(?i)\b(I|we|the|a|our)\s+\1\b""")
     private val punctuation = Regex("""\s+([.,?!])(?=\s|$)""")
@@ -133,7 +133,7 @@ internal class LectureText(private val glossary: Glossary) {
                 (listOf(note) + warnings).filter { it.isNotBlank() }.joinToString(" · "),hints),penalty)
         }
         // Prefer the sentence model on equal checks. Never splice a number into a generated claim.
-        return listOfNotNull(candidate(reviewed,"OPUS"),candidate(fast,"ML Kit"))
+        return listOfNotNull(candidate(reviewed,engineName),candidate(fast,"ML Kit"))
             .minByOrNull { it.penalty }?.choice ?: CaptionChoice("","원문", "번역 실패 · 원문 확인",
                 terms.joinToString(" · ") { it.first + " → " + it.second })
     }

@@ -7,7 +7,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class LectureLine(val id: Long, val time: Long, val source: String,
-    val text: CaptionChoice, val stage: String, val complete: Boolean)
+    val text: CaptionChoice, val stage: String, val complete: Boolean,
+    val delayMs: Long = 0, val joinDelayMs: Long = 0)
 
 internal class CaptionWindow {
     var lines = emptyList<LectureLine>()
@@ -33,7 +34,9 @@ internal class LecturePipeline(
     private val display: (List<LectureLine>) -> Unit,
     private val save: (LectureLine) -> Unit,
     private val budgetMs: Long = 3600,
-    private val joinMs: Long = 1400
+    private val joinMs: Long = 1400,
+    private val profile: Profile = Profile.LECTURE,
+    private val listening: (String) -> Unit = {}
 ) {
     private val lane = ScheduledThreadPoolExecutor(1).apply {
         removeOnCancelPolicy = true
@@ -41,14 +44,16 @@ internal class LecturePipeline(
     }
     private val previewBusy = AtomicBoolean()
     private val reviewing = AtomicBoolean()
-    private val policy = LectureText(terms)
+    private val policy = LectureText(terms, if (profile == Profile.VOX) "VoxNexus" else "OPUS")
     private val window = CaptionWindow()
     private var next = 1L
     private var nextSave = 1L
-    private val settled = mutableMapOf<Long,LectureLine>()
+    private val settled = mutableMapOf<Long,Pair<LectureLine,Long>>()
     private var previous = ""
     private var start = 0L
     private var fragment = ""
+    private var sentence = ""
+    private var finalTick = 0L
     private var fragmentSince = 0L
     private var note = ""
     private var flushTimer: ScheduledFuture<*>? = null
@@ -68,19 +73,26 @@ internal class LecturePipeline(
         }
         lane.execute {
             try {
+                if (final && profile.contextJoin && fragment.isNotEmpty() &&
+                    (!EnglishContext.joins(sentence,raw) || tick - fragmentSince >= 5000)) flush()
                 if (start == 0L) start = now
                 val joined = if (fragment.isBlank()) raw else "$fragment $raw"
                 if (!final) {
                     previous = raw
-                    if (fragment.isNotEmpty() && tick - fragmentSince < 5000) deferFlush()
+                    if (fragment.isNotEmpty() && tick - fragmentSince < 5000 &&
+                        (!profile.contextJoin || EnglishContext.joins(sentence,raw))) deferFlush()
                     preview(joined)
                 } else {
                     val warning = LectureFacts.recognitionNote(raw,previous)
                     previous = ""
                     note = listOf(note,warning).filter(String::isNotEmpty).distinct().joinToString(" · ")
                     if (fragment.isEmpty()) fragmentSince = tick
+                    finalTick = tick
+                    sentence = if (profile.contextJoin && fragment.isNotEmpty())
+                        EnglishContext.combine(sentence,raw) else joined
                     fragment = joined
-                    if (canJoin(joined) && tick-fragmentSince < 6500) {
+                    if ((canJoin(joined) || profile.contextJoin && EnglishContext.hold(sentence)) &&
+                        tick-fragmentSince < (if (profile.contextJoin) 5000 else 6500)) {
                         deferFlush()
                         preview(joined)
                     } else flush()
@@ -96,18 +108,30 @@ internal class LecturePipeline(
 
     private fun deferFlush() {
         flushTimer?.cancel(false)
-        flushTimer = lane.schedule({ flush() },joinMs,TimeUnit.MILLISECONDS)
+        val wait = if (!profile.contextJoin) joinMs else {
+            val remaining = fragmentSince + 5000 - System.nanoTime()/1_000_000
+            minOf(remaining.coerceAtLeast(0),if (EnglishContext.hold(sentence)) minOf(900L,joinMs) else joinMs)
+        }
+        flushTimer = lane.schedule({ flush() },wait,TimeUnit.MILLISECONDS)
     }
 
-    private fun show(line: LectureLine) {
-        window.put(line)
-        display(window.lines)
+    private fun show(line: LectureLine, ended: Long = 0) {
+        if (!profile.stable) {
+            window.put(line)
+            display(window.lines)
+        }
         if (!line.complete) return
         // Journal order within a minute is insertion order. A pending review holds up
         // persistence only, never the next live caption, and has a bounded deadline.
-        settled[line.id] = line
+        settled[line.id] = line to ended
         while (true) {
-            val ready = settled.remove(nextSave) ?: break
+            val (saved,finalized) = settled.remove(nextSave) ?: break
+            val ready = if (profile.stable) {
+                val delayed = saved.copy(delayMs=System.nanoTime()/1_000_000 - finalized)
+                window.put(delayed)
+                display(window.lines)
+                delayed
+            } else saved
             nextSave++
             save(ready)
         }
@@ -121,6 +145,10 @@ internal class LecturePipeline(
     }
 
     private fun preview(raw: String) {
+        if (profile.stable) {
+            listening(raw)
+            return
+        }
         val input = policy.clean(raw)
         val result = policy.direct(input) ?: quick(input) ?: return
         val chosen = policy.choose(raw,result,null,note)
@@ -131,27 +159,32 @@ internal class LecturePipeline(
         flushTimer?.cancel(false)
         if (fragment.isEmpty()) return
         val raw = fragment
+        val prepared = sentence
+        val ended = finalTick
+        val wait = System.nanoTime()/1_000_000 - ended
         val time = start
         val id = next++
         val warning = note
         fragment = ""
+        sentence = ""
         start = 0L
         note = ""
-        val input = policy.clean(raw)
+        val input = policy.clean(prepared)
         val direct = policy.direct(input)
         fun resetPreview() {
             latestPreview = ""
             latestFast = null
         }
         fun publish(choice: CaptionChoice, stage: String, complete: Boolean) =
-            show(LectureLine(id,time,raw,choice,stage,complete))
+            show(LectureLine(id,time,raw,choice,if (profile.stable) "확정 · " + choice.engine else stage,
+                complete,System.nanoTime()/1_000_000-ended,wait),ended)
         if (direct != null) {
             resetPreview()
-            publish(policy.choose(raw,direct,null,warning).copy(engine="용어집"),"용어 번역",true)
+            publish(policy.choose(prepared,direct,null,warning).copy(engine="용어집"),"용어 번역",true)
             return
         }
         if (!reviewing.compareAndSet(false,true)) {
-            publish(policy.choose(raw,quick(input),null,warning),"빠른 번역",true)
+            publish(policy.choose(prepared,quick(input),null,warning),"빠른 번역",true)
             resetPreview()
             return
         }
@@ -164,7 +197,7 @@ internal class LecturePipeline(
         fun complete(result: String?) {
             if (pendingId != id) return
             pendingId = 0L
-            val chosen = if (result == null) first else policy.choose(raw,draft,result,warning)
+            val chosen = if (result == null) first else policy.choose(prepared,draft,result,warning)
             publish(chosen,if (result == null) "빠른 번역" else "문장 검토 완료",true)
             finishIfReady()
         }
@@ -185,9 +218,9 @@ internal class LecturePipeline(
             review(input,{ System.nanoTime() >= deadline },::receive)
         } catch (_: Exception) { receive(null) }
         draft = quick(input)
-        first = policy.choose(raw,draft,null,warning)
+        first = policy.choose(prepared,draft,null,warning)
         resetPreview()
-        if (draft != null) publish(first,"빠른 번역 · 검토 중",false)
+        if (!profile.stable && draft != null) publish(first,"빠른 번역 · 검토 중",false)
     }
 
     fun finish(done: () -> Unit) {

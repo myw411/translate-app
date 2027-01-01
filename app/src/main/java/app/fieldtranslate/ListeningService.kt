@@ -110,6 +110,8 @@ class ListeningService : Service() {
         val translation = Executors.newSingleThreadExecutor()
         val archive = Executors.newSingleThreadExecutor()
         val conversation = talk
+        val lectureId = if (conversation) "" else java.util.UUID.randomUUID().toString()
+        val lectureDay = java.time.LocalDate.now().toString()
         var pipeline: LecturePipeline? = null
         fun permitted() = running.get() && (!conversation || conversationAllowed)
         val previewBusy = AtomicBoolean()
@@ -118,10 +120,12 @@ class ListeningService : Service() {
         var startedQuestion = false
         var lastTranslation = ""
         var lastSource = ""
-        fun archiveLecture(now: Long, text: String, result: String) {
+        fun archiveLecture(now: Long, text: String, result: String, line: LectureLine? = null) {
             archive.execute {
                 runCatching {
-                    journal.save(now, session, if (result.isEmpty()) "원문" else "강의", text, result)
+                    journal.save(now, session, if (result.isEmpty()) "원문" else "강의", text, result,
+                        lecture=LectureStamp(lectureId,lectureDay,profile.ordinal+1,line?.text?.engine.orEmpty(),
+                            line?.delayMs ?: -1,line?.joinDelayMs ?: -1))
                 }.onFailure { storageFailed = true }
             }
         }
@@ -163,12 +167,12 @@ class ListeningService : Service() {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             check(profile.available(this)) { "모델을 준비하거나 기존 방식을 선택하세요." }
             if (!permitted()) return
-            val hybrid = !conversation && !korean && profile == Profile.LECTURE
+            val hybrid = !conversation && !korean && profile.lecture
             val terms = if (profile.terms) loadGlossary(this) else null
             if (hybrid) {
                 pipeline = LecturePipeline(loadGlossary(this,true),
                     fast = { Tasks.await(client.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
-                    review = { input, expired, done -> Translations.review(this,input,expired,done) },
+                    review = { input, expired, done -> Translations.review(this,input,expired,done,profile) },
                     display = { lines ->
                         val latest = lines.last()
                         original = latest.source
@@ -176,8 +180,13 @@ class ListeningService : Service() {
                         lectureLines = lines
                         onCaption?.invoke()
                     },
-                    save = { line -> archiveLecture(line.time,line.source,line.text.saved()) })
-                Translations.warmLecture(this)
+                    save = { line -> archiveLecture(line.time,line.source,line.text.saved(),line) },
+                    budgetMs=profile.reviewMs,profile=profile,
+                    listening={ raw -> if (lectureLines.isEmpty()) {
+                        original = raw
+                        caption = "문장이 끝나면 번역을 표시합니다."
+                    } })
+                Translations.warmLecture(this,profile)
             }
             val sink: CaptionSink = pipeline?.let { it::accept } ?: ::submit
             speechEngine(this,korean,profile.modern,terms,sink).use { recognizer ->
@@ -211,6 +220,7 @@ class ListeningService : Service() {
         } finally {
             running.set(false)
             fun closeSession() {
+                if (profile == Profile.VOX) Translations.clear()
                 client.close()
                 archive.execute {
                     journal.close()

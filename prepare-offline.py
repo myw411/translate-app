@@ -34,7 +34,7 @@ def prepare(name, url, digest):
     temp.replace(path)
 
 
-def install_models(adb, serial):
+def install_models(adb, serial, files=FILES, pack=PACK):
     """Debug build only. Limit all writes to this package's model directory."""
     target = [adb, "-s", serial]
     package = ["run-as", "app.fieldtranslate"]
@@ -44,12 +44,14 @@ def install_models(adb, serial):
 
     if not command("pwd").endswith("/app.fieldtranslate"):
         raise RuntimeError("Install the debug APK first")
-    for name, _, digest in FILES:
+    for name, _, digest in files:
         if name.endswith(".aar"):
             continue
         remote = "files/offline-v1/" + name
         part = remote + ".raw"
-        source = PACK / name
+        source = pack / name
+        if checksum(source) != digest:
+            raise ValueError("Local checksum mismatch for " + name)
         size = source.stat().st_size
         command("mkdir", "-p", remote.rpartition("/")[0])
         if subprocess.run(target + ["shell"] + package + ["test", "-f", remote]).returncode == 0:

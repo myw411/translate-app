@@ -27,7 +27,8 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
-            if (group == "lecture") {
+            if (group == "lecture" || group == "trials" || group == "vox") {
+                if (group == "trials") trialRecords()
                 compareLecture()
                 finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
                 return
@@ -125,6 +126,51 @@ class ModelProbe : Instrumentation() {
         }
     }
 
+    // Upgrade an isolated schema fixture. Never open field.db, including on failure.
+    private fun trialRecords() {
+        val name = "probe-" + java.util.UUID.randomUUID() + ".db"
+        val ctx = targetContext
+        val now = System.currentTimeMillis()
+        val date = java.time.LocalDate.now()
+        val day = date.toString()
+        check(!ctx.getDatabasePath(name).exists())
+        try {
+            ctx.openOrCreateDatabase(name,0,null).use { db ->
+                db.execSQL("""CREATE TABLE entries(id INTEGER PRIMARY KEY,time INTEGER,session TEXT,source TEXT,
+                    original TEXT,translation TEXT,day TEXT,clock TEXT,note TEXT,company TEXT,photo BLOB,
+                    ir INTEGER DEFAULT 0,vica INTEGER DEFAULT 0,subtitle TEXT DEFAULT '',created TEXT DEFAULT '',
+                    modified TEXT DEFAULT '',removed TEXT DEFAULT '')""")
+                db.execSQL("INSERT INTO entries(id,session,source,day,clock,original) VALUES(1,'test','강의',?,'00:00','legacy')",arrayOf(day))
+                db.execSQL("CREATE TABLE journal_sequence(last_id INTEGER NOT NULL)")
+                db.execSQL("INSERT INTO journal_sequence VALUES(1)")
+                db.version = 5
+            }
+            Journal(ctx,name).use { j ->
+                check(j.read(date).single().original == "legacy")
+                val stamp = LectureStamp("first",day,9,"OPUS",244,0)
+                j.save(now,"test","강의","One","하나",lecture=stamp)
+                j.save(now+86400000,"test","강의","Two","둘",lecture=stamp)
+                j.save(now,"test","강의","Three","셋",lecture=stamp.copy(id="second"))
+                val memo = j.save(now,"test","메모","","")
+                val entries = j.read(date)
+                check(entries.size == 5 && entries.cards().size == 4 && j.read(date.plusDays(1)).isEmpty())
+                val selected = entries.cards().single { it.size == 2 }
+                check(selected.first().lecture == stamp && selected.excerptRecord().original.contains("둘"))
+                val note = entries.single { it.id == memo }
+                j.update(note.copy(tags=Tags(note="changed")))
+                check(j.read(date).single { it.id == memo }.tags.note == "changed")
+                j.update(note)
+                j.remove(selected.map { it.id },"undo")
+                check(j.read(date).size == 3)
+                j.undo("undo")
+                check(j.read(date).size == 5)
+            }
+        } finally {
+            check(ctx.deleteDatabase(name))
+        }
+        row("db","upgrade-group-edit-undo-clean","OK")
+    }
+
     // Fixed, invented inputs only. No microphone, recognition, journal or profile preference access.
     private fun compareLecture() {
         val examples = listOf(
@@ -149,9 +195,15 @@ class ModelProbe : Instrumentation() {
         )
         val terms = loadGlossary(targetContext,true)
         translator(false).use { ml ->
-            for (profile in listOf(Profile.LIGHT,Profile.FIELD,Profile.LECTURE)) {
+            val profiles = when (group) {
+                "trials" -> listOf(Profile.LECTURE,Profile.STABLE,Profile.CONTEXT,Profile.VOX)
+                "vox" -> listOf(Profile.VOX)
+                else -> listOf(Profile.LIGHT,Profile.FIELD,Profile.LECTURE)
+            }
+            for (profile in profiles) {
+                check(profile.available(targetContext))
                 Translations.clear()
-                if (profile != Profile.LECTURE) {
+                if (!profile.lecture) {
                     for ((i,source) in examples.withIndex()) {
                         val start = now()
                         val answer = Tasks.await(Translations.translate(targetContext,ml,false,source,profile))
@@ -160,7 +212,22 @@ class ModelProbe : Instrumentation() {
                     }
                     continue
                 }
-                Translations.warmLecture(targetContext)
+                Translations.warmLecture(targetContext,profile)
+                if (group != "lecture") {
+                    // Keep model loading out of the timing run, including tokenization and
+                    // the first inference. Otherwise a burst can finish before loading does.
+                    val start = now()
+                    val ready = java.util.concurrent.CountDownLatch(1)
+                    var ok = false
+                    val prompt = "We are ready."
+                    Translations.review(targetContext,prompt,{ false },{
+                        ok = !it.isNullOrBlank()
+                        ready.countDown()
+                    },profile)
+                    Tasks.await(ml.translate(prompt),10,java.util.concurrent.TimeUnit.SECONDS)
+                    check(ready.await(30,java.util.concurrent.TimeUnit.SECONDS) && ok) { "Warmup failed: " + profile.name }
+                    row("warm",profile.name,now()-start)
+                }
                 val closed = java.util.concurrent.CountDownLatch(1)
                 val wait = java.util.concurrent.Semaphore(0)
                 val starts = LongArray(examples.size)
@@ -168,7 +235,7 @@ class ModelProbe : Instrumentation() {
                 val preview = Array(examples.size) { "" }
                 val pipeline = LecturePipeline(terms,
                     fast = { Tasks.await(ml.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
-                    review = { input, deadline, done -> Translations.review(targetContext,input,deadline,done) },
+                    review = { input, deadline, done -> Translations.review(targetContext,input,deadline,done,profile) },
                     display = { lines ->
                         val i = lines.last().id.toInt()-1
                         if (first[i] < 0) {
@@ -180,7 +247,7 @@ class ModelProbe : Instrumentation() {
                         val i = line.id.toInt()-1
                         row("lecture",profile.name,i,first[i],now()-starts[i],line.text.engine,line.text.saved(),preview[i])
                         wait.release()
-                    })
+                    },budgetMs=profile.reviewMs,profile=profile)
                 try {
                     for ((i,source) in examples.withIndex()) {
                         starts[i] = now()

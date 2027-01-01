@@ -24,7 +24,15 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     BOTH("새 음성인식 + OPUS",true,true,false,false),
     FIELD("새 음성인식 + OPUS · 소리 보정과 용어집",true,true,true,true),
     LIGHT("새 음성인식 + ML Kit · 소리 보정과 용어집",true,false,true,true),
-    LECTURE("강의 · 빠른 자막 + 문장 검토",true,false,true,true);
+    LECTURE("강의 · 빠른 자막 + 문장 검토",true,false,true,true),
+    STABLE("강의 · 고정 자막",true,false,true,true),
+    CONTEXT("강의 · 고정 자막 + 구절 연결",true,false,true,true),
+    VOX("강의 · 구절 연결 + VoxNexus INT4",true,false,true,true);
+
+    val lecture get() = this == LECTURE || stable
+    val stable get() = this == STABLE || contextJoin
+    val contextJoin get() = this == CONTEXT || this == VOX
+    val reviewMs get() = if (stable && this != VOX) 400L else 3600L
 
     fun available(context: Context): Boolean {
         val root = offlineDir(context)
@@ -35,7 +43,8 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
             listOf("encoder_model_quantized.onnx","decoder_model_merged_quantized.onnx","tokenizer.json").map { dir+it }
         } + "en/tokenizer_target.json"
         return (!modern || speech.all { File(root,it).length()>0 }) &&
-            (!(opus || this == LECTURE) || translation.all { File(root,it).length()>0 })
+            (!(opus || lecture && this != VOX) || translation.all { File(root,it).length()>0 }) &&
+            (this != VOX || voxReady(root))
     }
     companion object {
         fun selected(context: Context): Profile {
@@ -49,10 +58,13 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
 internal object Translations {
     private val worker = Executors.newSingleThreadExecutor()
     private var loaded: Opus? = null
+    private var vox: VoxClient? = null
     private var loadedKorean = false
     @Volatile var fallback = false
     private var dictionary: Glossary? = null
     private fun engine(context: Context, korean: Boolean): Opus {
+        vox?.close()
+        vox = null
         if (loaded != null && korean != loadedKorean) {
             loaded?.close()
             loaded = null
@@ -61,27 +73,40 @@ internal object Translations {
             .also { loaded = it; loadedKorean = korean }
     }
 
-    fun warmLecture(context: Context) {
+    private fun nexus(app: Context): VoxClient {
+        loaded?.close()
+        loaded = null
+        return vox ?: VoxClient(app).also { vox = it }
+    }
+
+    fun warmLecture(context: Context, profile: Profile = Profile.LECTURE) {
         val app = context.applicationContext
-        worker.execute { runCatching { engine(app,false) } }
+        worker.execute { runCatching {
+            if (profile == Profile.VOX) nexus(app).request("") else engine(app,false)
+        } }
     }
 
     // Never queue the fast caption behind a decoder request.
-    fun review(context: Context, text: String, expired: () -> Boolean, done: (String?) -> Unit) {
+    fun review(context: Context, text: String, expired: () -> Boolean, done: (String?) -> Unit,
+               profile: Profile = Profile.LECTURE) {
         val app = context.applicationContext
         worker.execute {
             val result = try {
                 check(!expired())
-                val opus = engine(app,false)
-                translationUnits(text,true).joinToString("\n") {
-                    opus.translate(it,expired).also { answer -> check("<unk>" !in answer) }
-                }.takeIf { it.isNotBlank() }
+                if (profile == Profile.VOX) nexus(app).request(text,expired) else {
+                    val opus = engine(app,false)
+                    translationUnits(text,true).joinToString("\n") {
+                        opus.translate(it,expired).also { answer -> check("<unk>" !in answer) }
+                    }.takeIf { it.isNotBlank() }
+                }
             } catch (_: Exception) { null }
             done(result)
         }
     }
     fun clear() {
         worker.execute {
+            vox?.close()
+            vox = null
             loaded?.close()
             loaded = null
             fallback = false
