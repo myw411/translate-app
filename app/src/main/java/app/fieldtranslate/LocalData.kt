@@ -42,7 +42,7 @@ internal fun prepareSpeechModel(context: Context, korean: Boolean): File {
     return model
 }
 
-internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationContext, "field.db", null, 4) {
+internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationContext, "field.db", null, 5) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -55,6 +55,7 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
         )""")
         createIndex(db)
         addEditing(db)
+        addInputs(db)
     }
 
     private fun createIndex(db: SQLiteDatabase) {
@@ -79,6 +80,59 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
         }
         createIndex(db)
         if (oldVersion < 4) addEditing(db)
+        if (oldVersion < 5) addInputs(db)
+    }
+
+    private fun addInputs(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE input_turns (
+            id INTEGER PRIMARY KEY, visit TEXT NOT NULL, at_local TEXT NOT NULL,
+            original TEXT NOT NULL, translation TEXT NOT NULL
+        )""")
+    }
+
+    fun inputStats(): Pair<Long,Int> = readableDatabase.rawQuery(
+        "SELECT COALESCE(MAX(id),0),COUNT(*) FROM input_turns",null
+    ).use { c -> check(c.moveToFirst()); c.getLong(0) to c.getInt(1) }
+
+    fun addInput(turn: InputTurn) {
+        writableDatabase.insertOrThrow("input_turns",null,ContentValues().apply {
+            put("id",turn.id)
+            put("visit",turn.visit)
+            put("at_local",turn.time.toString())
+            put("original",turn.source)
+            put("translation",requireNotNull(turn.translation))
+        })
+    }
+
+    fun reviseInput(turn: InputTurn) {
+        val values = ContentValues().apply {
+            put("original",turn.source)
+            put("translation",requireNotNull(turn.translation))
+        }
+        check(writableDatabase.update("input_turns",values,"id=?",arrayOf(turn.id.toString())) == 1)
+    }
+
+    fun inputGroups(): List<InputGroup> = readableDatabase.rawQuery(
+        """SELECT substr(at_local,1,10),visit,COUNT(*) FROM input_turns
+           GROUP BY substr(at_local,1,10),visit ORDER BY MAX(id) DESC""", null
+    ).use { c ->
+        buildList { while (c.moveToNext()) add(InputGroup(c.getString(0),c.getString(1),c.getInt(2))) }
+    }
+
+    fun inputTurns(group: InputGroup): List<InputTurn> = readableDatabase.rawQuery(
+        """SELECT id,at_local,original,translation FROM input_turns
+           WHERE substr(at_local,1,10)=? AND visit=? ORDER BY id""",arrayOf(group.day,group.visit)
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(InputTurn(c.getLong(0),group.visit,java.time.LocalDateTime.parse(c.getString(1)),
+                c.getString(2),c.getString(3)))
+        }
+    }
+
+    fun discardInputs(ids: Set<Long>) = write { deleteInputs(it,ids) }
+
+    private fun deleteInputs(db: SQLiteDatabase,ids: Set<Long>) {
+        for (id in ids) check(db.delete("input_turns","id=?",arrayOf(id.toString())) == 1)
     }
 
     private fun addEditing(db: SQLiteDatabase) {
@@ -104,8 +158,11 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
     }
 
     fun save(time: Long, session: String, source: String, original: String, translation: String,
-             tags: Tags = Tags(), photo: ByteArray? = null, subtitle: String = ""): Long = write { db ->
+             tags: Tags = Tags(), photo: ByteArray? = null, subtitle: String = "",
+             inputIds: Set<Long> = emptySet()): Long = write { db ->
         val local = java.time.Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
+        // The selected drafts and the new record change in the same transaction.
+        deleteInputs(db,inputIds)
         db.execSQL("UPDATE journal_sequence SET last_id=last_id+1")
         val id = android.database.DatabaseUtils.longForQuery(db,"SELECT last_id FROM journal_sequence",null)
         db.insertOrThrow("entries", null, tags.values().apply {

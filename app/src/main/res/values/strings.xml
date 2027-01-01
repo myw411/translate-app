@@ -1,4 +1,7 @@
 <resources>
+    <string name="save_sentences">%1$d문장 모아 저장</string>
+    <string name="input_batch">문장 모음 %1$d</string>
+    <string name="input_pending">%1$d건 번역 중 · 다음 문장을 입력해도 됩니다</string>
     <string name="save_selection">선택한 %1$d건 저장</string>
     <string name="delete_selection">선택한 %1$d건 삭제</string>
     <string name="ocr_short">%1$s\n촬영하면 전체를 번역합니다.</string>
