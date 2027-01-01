@@ -122,6 +122,8 @@ internal open class Ui(val ctx: Context) {
     fun button(p: LinearLayout, s: String, primary: Boolean = false, icon: Icon? = null,
                compact: Boolean = false, danger: Boolean = false, click: () -> Unit) =
         Button(ctx).apply {
+            stateListAnimator = null
+            elevation = 0f
             val fg = when { danger -> Ink.red; primary -> Ink.white; else -> Ink.blue }
             val bg = when { primary -> Ink.blue; compact -> Ink.white; else -> Ink.pale }
             typeface = bold

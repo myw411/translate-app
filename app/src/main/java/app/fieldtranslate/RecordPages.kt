@@ -146,12 +146,12 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
     fun create(name: String, kind: String, original: String = "", translated: String = "",
                bitmap: Bitmap? = null, after: () -> Unit = {}) {
         val now = java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-        editor(Entry(0L,now,name,kind,original,translated,hasPhoto=bitmap!=null),bitmap,after)
+        editor(Entry(0L,now,name,kind,original,translated,hasPhoto=bitmap!=null),bitmap) { after() }
     }
 
-    fun editPhoto(entry: Entry, photo: Bitmap?, after: () -> Unit) = editor(entry,photo,after)
+    fun editPhoto(entry: Entry, photo: Bitmap?, after: (LocalDate) -> Unit) = editor(entry,photo,after)
 
-    private fun editor(item: Entry, bitmap: Bitmap?, after: () -> Unit) {
+    private fun editor(item: Entry, bitmap: Bitmap?, after: (LocalDate) -> Unit) {
         val create = item.id == 0L
         val panel = column().apply { setPadding(dp(19),dp(4),dp(19),dp(10)) }
         var whenDay = LocalDate.parse(item.time.take(10))
@@ -246,7 +246,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                         dialog.dismiss()
                         toast(if (create) "기록에 저장했습니다" else "수정한 기록을 저장했습니다")
                         if (generation == version) {
-                            after()
+                            after(whenDay)
                             if (generation == version && !create) open(whenDay,focus=item.id)
                         }
                     }
@@ -486,7 +486,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         controls.addView(spacer,weight())
         button(controls,"수정",icon=Icon.EDIT,compact=true) { editor(entry,null) {} }
         button(controls,"삭제",icon=Icon.TRASH,compact=true,danger=true) { delete(listOf(entry)) }
-        val panel = scroller(body)
+        val panel = scroller(body).apply { isFocusableInTouchMode = true; requestFocus() }
         label(panel,"#" + entry.id + "  ·  " + entry.time + "  ·  " + entry.category,14,false,Ink.soft)
         heading(panel,entry.headline)
         if (entry.subtitle.isNotBlank()) label(panel,entry.name,16,false,Ink.soft)

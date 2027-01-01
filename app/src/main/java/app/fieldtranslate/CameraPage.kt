@@ -59,6 +59,7 @@ internal class CameraPage(
     private lateinit var save: Button
     private lateinit var panel: LinearLayout
     private var translationRunning = false
+    private var keepNames = true
 
     private val permission = activity.activityResultRegistry.register(
         "camera-permission",activity,ActivityResultContracts.RequestPermission()
@@ -123,6 +124,7 @@ internal class CameraPage(
         text = ""
         translation = ""
         lastRead = ""
+        if (::save.isInitialized) save.setOnClickListener(null)
         if (::panel.isInitialized) panel.removeAllViews()
         if (::source.isInitialized) { source.text = ""; caption.text = "" }
     }
@@ -405,7 +407,7 @@ internal class CameraPage(
                 records.create(visit(),"사진",text,translation,image) { save.isEnabled = false; save.text = "저장됨" }
             } else {
                 records.editPhoto(target.copy(original=text,result=translation,hasPhoto=true),
-                    image.takeIf { replacement }) { returnTo(target.id,LocalDate.parse(target.time.take(10))) }
+                    image.takeIf { replacement }) { day -> returnTo(target.id,day) }
             }
         }
         save.isEnabled = false
@@ -422,6 +424,11 @@ internal class CameraPage(
     private fun correct() {
         val container = column().apply { setPadding(dp(16),0,dp(16),0) }
         label(container,"줄마다 따로 번역합니다. 문장이 이어지면 줄을 붙여 주세요.",14,false,Ink.soft)
+        val preserve = CheckBox(ctx).apply {
+            text = "영문 이름 유지 (자동 추정)"
+            isChecked = keepNames
+            container.addView(this)
+        }
         val input = field(container,"영어 원문",text)
         val dialog = AlertDialog.Builder(activity).setTitle("원문 수정")
             .setView(ScrollView(ctx).apply { addView(container) })
@@ -429,6 +436,7 @@ internal class CameraPage(
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (input.text.isBlank()) { input.error = "원문을 입력하세요"; return@setOnClickListener }
             dialog.dismiss()
+            keepNames = preserve.isChecked
             translate(input.text.toString().trim(),++version)
         }
     }
@@ -502,20 +510,29 @@ internal class CameraPage(
                 main.execute { next(i+1) }
                 return
             }
-            translator.translate(phrase).addOnCompleteListener { result ->
-                if (ticket != version) return@addOnCompleteListener
-                if (result.isSuccessful) {
-                    cache[phrase] = result.result
-                    answers.add(result.result)
-                    if (!live && i%3 == 0) caption.text = ctx.getString(R.string.ocr_working,answers.joinToString("\n"))
-                    next(i+1)
-                } else {
-                    translationRunning = false
-                    lastRead = ""
-                    caption.text = "번역에 실패했습니다. 원문을 확인하고 다시 번역하세요."
-                    if (!live) save.isEnabled = true
+            val masked = if (keepNames) protectNames(phrase) else ProtectedPhrase(phrase,emptyList())
+            fun request(input: ProtectedPhrase) {
+                translator.translate(input.input).addOnCompleteListener { result ->
+                    if (ticket != version) return@addOnCompleteListener
+                    if (result.isSuccessful) {
+                        val restored = input.restore(result.result)
+                        if (restored == null) {
+                            request(ProtectedPhrase(phrase,emptyList()))
+                            return@addOnCompleteListener
+                        }
+                        cache[phrase] = restored
+                        answers.add(restored)
+                        if (!live && i%3 == 0) caption.text = ctx.getString(R.string.ocr_working,answers.joinToString("\n"))
+                        next(i+1)
+                    } else {
+                        translationRunning = false
+                        lastRead = ""
+                        caption.text = "번역에 실패했습니다. 원문을 확인하고 다시 번역하세요."
+                        if (!live) save.isEnabled = true
+                    }
                 }
             }
+            request(masked)
         }
         next(0)
     }

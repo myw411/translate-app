@@ -37,3 +37,35 @@ internal fun translationUnits(text: String): List<String> = buildList {
         if (remaining.isNotBlank()) add(remaining)
     }
 }
+
+/** Preserve likely names without a vendor dictionary. Reject missing, duplicated or invented slots. */
+internal data class ProtectedPhrase(val input: String, val names: List<String>) {
+    fun restore(output: String): String? {
+        if (names.isEmpty()) return output
+        val slots = Regex("""(?i)ZK\s*(\d+)""")
+        val keys = slots.findAll(output).map { it.groupValues[1].toIntOrNull() }.toList()
+        if (keys.size != names.size || keys.toSet() != (1..names.size).toSet()) return null
+        return slots.replace(output) { names[it.groupValues[1].toInt()-1] }
+    }
+}
+
+private val wordPattern = Regex("""\b[A-Za-z][A-Za-z0-9]*\b""")
+internal fun protectNames(phrase: String): ProtectedPhrase {
+    val plain = ProtectedPhrase(phrase,emptyList())
+    if (phrase.contains("zk",ignoreCase=true) || timeLabel.matches(phrase)) return plain
+    val words = wordPattern.findAll(phrase).toList()
+    // A heading in title case or all caps has too little context.
+    if (words.none { it.value.first().isLowerCase() }) return plain
+    val names = mutableListOf<String>()
+    val masked = wordPattern.replace(phrase) { part ->
+        val word = part.value
+        val candidate = word.length >= 2 && (word.drop(1).any { it.isUpperCase() } ||
+            (word.first().isUpperCase() && part.range.first != words.first().range.first &&
+                phrase.substring(0,part.range.first).trimEnd().lastOrNull() !in listOf('.','?','!',':')))
+        if (candidate) {
+            names.add(word)
+            "ZK" + names.size
+        } else word
+    }
+    return ProtectedPhrase(masked,names)
+}

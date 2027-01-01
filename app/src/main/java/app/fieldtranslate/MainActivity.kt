@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
         val r = row(parent)
         titleField = field(r,"방문명 또는 강의명",session,true).apply {
             setSelectAllOnFocus(true)
+            doAfterTextChanged { session = it.toString().trim() }
         }
         button(r,"메모",icon=Icon.EDIT,compact=true) { records.create(visitName(),"메모") }
     }

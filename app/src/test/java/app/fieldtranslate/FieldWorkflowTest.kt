@@ -5,6 +5,17 @@ import org.junit.Test
 import java.io.StringWriter
 
 class FieldWorkflowTest {
+    @Test fun namesMustSurviveExactlyOnceEvenWhenReordered() {
+        val protected = protectNames("New software supports NorthPeak and Luma devices")
+        assertEquals("New software supports ZK1 and ZK2 devices",protected.input)
+        assertEquals("Luma와 NorthPeak",protected.restore("zk2와 ZK 1"))
+        assertNull(protected.restore("zk1"))
+        assertNull(protected.restore("zk1 zk1"))
+        assertNull(protected.restore("zk1 zk3"))
+        assertEquals("ZK1 test",protectNames("ZK1 test").input)
+        assertTrue(protectNames("Battery Life").names.isEmpty())
+    }
+
     private fun line(word: String, y: Int, group: Int = 1, x: Int = 0) =
         PrintedLine(word,x,y,20,group)
 
