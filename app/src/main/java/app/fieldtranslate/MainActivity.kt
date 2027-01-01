@@ -339,6 +339,7 @@ class MainActivity : ComponentActivity() {
                 val now = LocalDateTime.now()
                 val visit = session.ifBlank { "입력 대화" }
                 val turn = inputs.request(visit,phrase,now) ?: return@button
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken,0)
                 refreshInput?.invoke()
                 reverse.translate(turn.source).addOnCompleteListener { task ->
                     if (!isDestroyed) {

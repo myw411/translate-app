@@ -93,4 +93,15 @@ class InputBatchTest {
         assertThrows(IllegalArgumentException::class.java) { listOf(first,last.copy(visit="다른 곳")).transcript() }
         assertThrows(IllegalArgumentException::class.java) { listOf(first,last.copy(time=now.plusDays(1))).transcript() }
     }
+
+    @Test fun selectedPairsAreOneEntryInSummaryAndTextExport() {
+        val turns = listOf(InputTurn(1,"Hall",now,"길이","Length"), InputTurn(4,"Hall",now,"폭","Width"))
+        val item = Entry(5,"2025-04-02 09:30","Hall","입력 묶음",turns.transcript(),"")
+        assertEquals("입력",item.category)
+        assertTrue(report(listOf(item)).contains("입력 묶음 1건"))
+        val out = java.io.StringWriter()
+        writeTextReport(out,listOf(item))
+        assertTrue(out.toString().contains(turns.transcript()))
+        assertFalse(out.toString().contains("미확인"))
+    }
 }
