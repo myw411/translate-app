@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -50,6 +51,9 @@ class MainActivity : ComponentActivity() {
     private var requestMic = false
     private var startOnResume = false
     private var lastActive = false
+    private val inputs = InputBatch()
+    private var inputDraft = ""
+    private var refreshInput: (() -> Unit)? = null
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (requestMic) startWhenVisible()
     }
@@ -104,6 +108,7 @@ class MainActivity : ComponentActivity() {
                 camera.show(entry,image)
             }
             records.restore(savedInstanceState)
+            records.inputStats { inputs.initialize(it); refreshInput?.invoke() }
             camera = CameraPage(this@MainActivity,body,forward,records,{ ready },{ visitName() },
                 { sessionField(body) },{ id,date -> recordsPage(date,id) })
         }
@@ -111,7 +116,9 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 if (page == "history" && records.goBack()) return
                 if (page == "camera" && camera.back()) return
-                if (page != "voice") voicePage() else finish()
+                if (page != "voice") voicePage()
+                else if (inputs.pending > 0) u.toast("번역이 끝나면 다시 종료해 주세요.")
+                else finish()
             }
         })
         if (savedInstanceState?.getBoolean("history") == true) recordsPage() else voicePage()
@@ -134,6 +141,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun switchPage(name: String) {
+        refreshInput = null
         if (::titleField.isInitialized && titleField.isAttachedToWindow) session = titleField.text.toString().trim()
         if (page == "voice" && name != "voice") endConversation()
         if (page == "camera") camera.leave()
@@ -301,50 +309,90 @@ class MainActivity : ComponentActivity() {
     private fun inputPage() {
         switchPage("input")
         with(u) {
+            val header = row(body)
+            heading(header,"입력 번역")
+            val batch = button(header,"문장 모음",compact=true) {
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(body.windowToken,0)
+                InputReview(this@MainActivity,inputs,records) {
+                    refreshInput?.invoke()
+                }.open()
+            }
+            val notice = label(body,"",13,false,Ink.soft)
             val form = scroller(body)
-            heading(form,"입력 번역")
             label(form,"한국어    →    영어",16,true,Ink.blue)
             gap(form)
             sessionField(form)
             gap(form,12)
-            val input = field(form,"한국어를 입력하세요").apply { minLines = 3; gravity = Gravity.TOP }
-            var request = 0
-            var result = ""
+            val input = field(form,"한국어를 입력하세요",inputDraft).apply {
+                minLines = 2
+                gravity = Gravity.TOP
+                setSelection(length())
+            }
             val controls = row(form)
             gap(form)
             val output = label(form,"",20,true)
             fit(output)
             val actions = row(form)
-            actions.visibility = View.GONE
-            input.doAfterTextChanged {
-                request++
-                result = ""
-                output.text = ""
-                actions.visibility = View.GONE
-            }
-            button(controls,"영어로 번역",true) {
+            val translate = button(controls,"영어로 번역",true) {
                 val phrase = input.text.toString().trim()
                 if (!ready || phrase.isEmpty()) return@button toast("번역할 내용과 모델 상태를 확인하세요.")
-                val ticket = ++request
-                output.text = "번역 중…"
-                actions.visibility = View.GONE
-                reverse.translate(phrase).addOnCompleteListener(this@MainActivity) {
-                    if (ticket == request && output.isAttachedToWindow) {
-                        if (it.isSuccessful) {
-                            result = it.result
-                            output.text = result
-                            actions.visibility = View.VISIBLE
-                        } else output.text = "번역하지 못했습니다. 다시 시도하세요."
+                val now = LocalDateTime.now()
+                val visit = session.ifBlank { "입력 대화" }
+                val turn = inputs.request(visit,phrase,now) ?: return@button
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken,0)
+                refreshInput?.invoke()
+                reverse.translate(turn.source).addOnCompleteListener { task ->
+                    if (!isDestroyed) {
+                        val result = if (task.isSuccessful) task.result else null
+                        val completed = inputs.finish(turn.id,result)
+                        if (completed != null) records.storeInput(completed) { ok ->
+                            if (ok) inputs.stored(turn.id)
+                            else {
+                                inputs.unsaved(turn.id)
+                                toast("기기에 저장하지 못했습니다. 번역을 복사하거나 다시 시도하세요.")
+                            }
+                            refreshInput?.invoke()
+                        }
+                        refreshInput?.invoke()
+                        if (result.isNullOrBlank()) toast("번역에 실패해 문장 모음에 담지 못했습니다.")
                     }
                 }
             }
+            button(controls,"다음 문장") {
+                input.text.clear()
+                input.requestFocus()
+                getSystemService(InputMethodManager::class.java).showSoftInput(input,InputMethodManager.SHOW_IMPLICIT)
+            }
             button(actions,"복사",icon=Icon.COPY) {
+                val result = inputs.displayed?.translation ?: return@button
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("번역",result))
             }
-            button(actions,"기록 저장") {
-                records.create(visitName(),"한→영",input.text.toString(),result) { actions.getChildAt(1).isEnabled = false }
+            val saveOne = button(actions,"이 문장 저장") {
+                val turn = inputs.displayed?.takeIf { inputs.canSave } ?: return@button
+                records.createInput(listOf(turn)) {
+                    inputs.consumed(setOf(turn.id))
+                    refreshInput?.invoke()
+                }
             }
-            input.doAfterTextChanged { actions.getChildAt(1).isEnabled = true }
+            refreshInput = {
+                val current = inputs.displayed
+                val count = inputs.count
+                val pending = inputs.pending
+                batch.text = getString(R.string.input_batch,count)
+                batch.isEnabled = count > 0
+                notice.text = if (pending > 0) getString(R.string.input_pending,pending)
+                    else "번역한 문장은 기기에 남습니다 · 모음에서 골라 기록하세요"
+                output.text = if (current == null) "" else current.translation ?: "번역 중…"
+                actions.visibility = if (current?.translation == null) View.GONE else View.VISIBLE
+                translate.isEnabled = inputs.loaded && (current == null || inputs.failed)
+                saveOne.isEnabled = inputs.canSave
+            }
+            input.doAfterTextChanged {
+                inputDraft = it.toString()
+                inputs.edited()
+                refreshInput?.invoke()
+            }
+            refreshInput?.invoke()
             button(body,"영어 답변 듣기",true,Icon.MIC) {
                 if (ListeningService.active || input.text.isBlank() || !ready) return@button toast("입력과 듣기 상태를 확인하세요.")
                 val name = visitName()
@@ -407,6 +455,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        refreshInput = null
+        inputs.clear()
         camera.close()
         records.close()
         forward.close()

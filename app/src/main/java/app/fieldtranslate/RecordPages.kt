@@ -149,9 +149,59 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         editor(Entry(0L,now,name,kind,original,translated,hasPhoto=bitmap!=null),bitmap) { after() }
     }
 
-    fun editPhoto(entry: Entry, photo: Bitmap?, after: (LocalDate) -> Unit) = editor(entry,photo,after)
+    fun inputStats(done: (Pair<Long,Int>) -> Unit) {
+        worker.execute {
+            val stats = runCatching { journal.inputStats() }.getOrNull()
+            activity.runOnUiThread {
+                if (!activity.isDestroyed) {
+                    if (stats == null) toast("문장 모음을 읽지 못했습니다. 번역은 계속할 수 있습니다.")
+                    done(stats ?: (System.currentTimeMillis() to 0))
+                }
+            }
+        }
+    }
 
-    private fun editor(item: Entry, bitmap: Bitmap?, after: (LocalDate) -> Unit) {
+    fun storeInput(turn: InputTurn, done: (Boolean) -> Unit) {
+        worker.execute {
+            val ok = runCatching { journal.addInput(turn) }.isSuccess
+            activity.runOnUiThread { if (!activity.isDestroyed) done(ok) }
+        }
+    }
+
+    fun inputGroups(done: (List<InputGroup>) -> Unit) {
+        val stamp = version
+        work(journal::inputGroups,"문장 모음을 열 수 없습니다.") {
+            if (stamp == version) done(it)
+        }
+    }
+
+    fun inputTurns(group: InputGroup, done: (List<InputTurn>) -> Unit) {
+        val stamp = version
+        work({ journal.inputTurns(group) },"번역을 읽지 못했습니다.") {
+            if (stamp == version) done(it)
+        }
+    }
+
+    fun discardInputs(ids: Set<Long>, done: () -> Unit) =
+        work({ journal.discardInputs(ids) },"문장을 지우지 못했습니다.") { done() }
+
+    fun reviseInput(turn: InputTurn, done: () -> Unit) =
+        work({ journal.reviseInput(turn) },"문장을 수정하지 못했습니다.") { done() }
+
+    fun createInput(turns: List<InputTurn>, after: () -> Unit) {
+        val first = turns.first()
+        val single = turns.size == 1
+        val item = Entry(0L,first.time.toLocalDate().toString() + " " + first.clock, first.visit,
+            if (single) "한→영" else "입력 묶음",
+            if (single) first.source else turns.transcript(),
+            if (single) requireNotNull(first.translation) else "",
+            subtitle = if (single) "" else "입력 번역 · ${turns.size}문장")
+        editor(item,null,turns.map { it.id }.toSet()) { after() }
+    }
+
+    fun editPhoto(entry: Entry, photo: Bitmap?, after: (LocalDate) -> Unit) = editor(entry,photo,after=after)
+
+    private fun editor(item: Entry, bitmap: Bitmap?, inputIds: Set<Long> = emptySet(), after: (LocalDate) -> Unit) {
         val create = item.id == 0L
         val panel = column().apply { setPadding(dp(19),dp(4),dp(19),dp(10)) }
         var whenDay = LocalDate.parse(item.time.take(10))
@@ -180,8 +230,13 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         val subtitle = input("소제목 (선택)",item.subtitle,true)
         val qa = item.kind == "문답"
         val memo = item.kind == "메모"
-        val original = if (memo) null else input(if (qa) "질문" else "원문",item.original)
-        val translated = if (memo) null else input(if (qa) "답변 요지 (선택)" else "번역문",item.result)
+        val batch = item.kind == "입력 묶음"
+        val original = if (memo) null else input(when {
+            batch -> "대화 순서 · 한국어와 영어"
+            qa -> "질문"
+            else -> "원문"
+        },item.original)
+        val translated = if (memo || batch) null else input(if (qa) "답변 요지 (선택)" else "번역문",item.result)
         val note = input(if (memo) "메모" else "개인 메모 (선택)",item.tags.note)
         val company = input("기업명 (선택)",item.tags.company,true)
         fun mark(name: String, checked: Boolean) = CheckBox(activity).apply {
@@ -232,7 +287,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                     }
                     if (create) {
                         val time = whenDay.atTime(clock).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                        journal.save(time,changed.name,changed.kind,changed.original,changed.result,changed.tags,bytes,changed.subtitle)
+                        journal.save(time,changed.name,changed.kind,changed.original,changed.result,changed.tags,bytes,changed.subtitle,inputIds)
                     } else journal.update(changed,bytes)
                 }
                 activity.runOnUiThread {
@@ -517,6 +572,8 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         if (entry.kind == "문답") {
             section("질문",entry.original)
             section("답변",entry.result.ifBlank { "미확인" })
+        } else if (entry.kind == "입력 묶음") {
+            section("입력 번역 · 한국어와 영어",entry.original)
         } else if (entry.kind != "메모") {
             section("번역",entry.result.ifBlank { "미확인" })
             section(if (entry.hasPhoto) "사진 인식 원문" else "원문",entry.original)

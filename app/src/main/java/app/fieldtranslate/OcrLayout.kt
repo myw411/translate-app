@@ -30,11 +30,74 @@ internal fun paragraphs(lines: List<PrintedLine>): List<String> {
     return out
 }
 
-internal fun translationUnits(text: String): List<String> = buildList {
-    for (line in text.lineSequence()) {
+private val sentenceEnd = Regex("""[.!?]["'”’)]*(?=\s|$)""")
+private val abbreviation = Regex("""(?i)(?:\b(?:e\.g|i\.e|mr|mrs|ms|dr|prof|no|fig|vs|st|etc)|\b[A-Z](?:\.[A-Z])*)\.$""")
+private val proseWord = Regex("""[A-Za-z]+(?:['’-][A-Za-z]+)*""")
+
+/** A dense body of text is a better cue than a single long label or a bulleted list. */
+internal fun isPassage(lines: List<PrintedLine>): Boolean {
+    var words = 0
+    var dense = 0
+    var endings = 0
+    for (line in lines) {
+        val value = line.text.trim()
+        if (bullet.containsMatchIn(value) || timeLabel.matches(value)) continue
+        val count = proseWord.findAll(value).count()
+        words += count
+        if (count >= 6) dense++
+        endings += sentenceEnd.findAll(value).count()
+    }
+    return words >= 38 && endings >= 1 && (dense >= 2 || endings >= 3 || lines.size == 1)
+}
+
+private fun joinWrap(left: String,right: String): String = when {
+    left.endsWith('\u00ad') -> left.dropLast(1) + right
+    left.endsWith('-') && right.first().isLowerCase() -> left + right
+    else -> "$left $right"
+}
+
+/** Preserve columns, vertical gaps and list boundaries. A new OCR block alone is not a break. */
+internal fun passageParagraphs(lines: List<PrintedLine>): List<String> {
+    val result = mutableListOf<String>()
+    var previous: PrintedLine? = null
+    for (line in lines) {
+        val value = line.text.trim()
+        if (value.none(Char::isLetterOrDigit)) continue
+        val prev = previous
+        val h = maxOf(prev?.height ?: 0,line.height,1)
+        val split = prev == null || line.top <= prev.top || line.top - prev.top > 2.5 * h ||
+            kotlin.math.abs(line.x-prev.x) > 3 * h || bullet.containsMatchIn(value) ||
+            timeLabel.matches(value) || timeLabel.matches(prev.text.trim()) ||
+            (prev.block != line.block && prev.text.trim().split(' ').size <= 3 &&
+                value.first().isUpperCase() && !connective.containsMatchIn(prev.text))
+        if (split) result.add(value) else result[result.lastIndex] = joinWrap(result.last(),value)
+        previous = line
+    }
+    return result
+}
+
+internal fun sentences(text: String): List<String> = buildList {
+    for (paragraph in text.lineSequence()) {
+        var start = 0
+        for (end in sentenceEnd.findAll(paragraph)) {
+            val stop = end.range.last+1
+            val part = paragraph.substring(start,stop).trim()
+            if (abbreviation.containsMatchIn(part) && stop < paragraph.length) continue
+            if (part.isNotBlank()) add(part)
+            start = stop
+        }
+        paragraph.substring(start).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+    }
+}
+
+private val clause = Regex("""[,;:]\s|[—–]\s""")
+internal fun translationUnits(text: String,passage: Boolean = false): List<String> = buildList {
+    val lines = if (passage) sentences(text).asSequence() else text.lineSequence()
+    for (line in lines) {
         var remaining = line.trim()
         while (remaining.length > 300) {
-            val cut = remaining.lastIndexOf(' ',300).takeIf { it > 0 }
+            val boundary = if (passage) clause.findAll(remaining.take(301)).lastOrNull()?.range?.last else null
+            val cut = boundary?.takeIf { it >= 100 } ?: remaining.lastIndexOf(' ',300).takeIf { it > 0 }
                 ?: if (remaining[299].isHighSurrogate()) 299 else 300
             add(remaining.take(cut))
             remaining = remaining.drop(cut).trimStart()

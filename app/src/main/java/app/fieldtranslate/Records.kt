@@ -30,7 +30,7 @@ internal data class Entry(
     val reference get() = "${time.take(10)}-#$id"
     val category get() = when (kind) {
         "원문" -> "강의"
-        "한→영" -> "입력"
+        "한→영", "입력 묶음" -> "입력"
         else -> kind
     }
     val headline get() = subtitle.ifBlank { name }
@@ -38,7 +38,7 @@ internal data class Entry(
     val excerpt get() = when (kind) {
         "문답" -> "질문 $original / 답변 ${result.ifBlank { "미확인" }}"
         "메모" -> tags.note
-        "한→영" -> original
+        "한→영", "입력 묶음" -> original
         else -> result.ifBlank { original }
     }
 
@@ -54,6 +54,7 @@ internal data class Entry(
                 add("답변 요지  ${result.ifBlank { "미확인" }}")
             }
             "메모" -> Unit
+            "입력 묶음" -> add(original)
             else -> {
                 add((if (hasPhoto) "사진 인식 원문  " else "원문  ") + original)
                 add("번역  ${result.ifBlank { "미확인" }}")
