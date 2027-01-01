@@ -2,7 +2,9 @@
 
 영어 발표를 듣고, 안내판을 읽고, 부스에서 나눈 질문과 답변을 다시 찾기 위한 Android 앱입니다. 강의와 대화는 저장 방식을 다르게 두고, 사진과 메모는 방문 이름으로 묶습니다.
 
-**Android 앱 0.4** · 버전 코드 4 · 갤럭시 S20 FE 실기기 검증판
+**Android 0.5-test** · 오프라인 통역 비교 브랜치 · 기존 기본값은 0.4의 Vosk와 ML Kit입니다.
+
+통역 화면의 **모델 선택**에서 듣기를 중지한 뒤 조합을 바꿉니다. 새 음성인식은 영어 Moonshine Small Streaming과 한국어 Zipformer 72M입니다. OPUS를 선택하면 입력 번역과 카메라에도 적용됩니다. 준비되지 않은 모델은 선택할 수 없습니다. 용어집을 켜면 영어 인식 후보에 기술 용어를 추가하고, 번역에 없는 대응어는 별도로 표시합니다. [비교 설계와 실측 한계](docs/decisions/002-offline-caption.md)를 확인하세요.
 
 강의와 대화는 마이크를 유지하는 조건이 다릅니다. 사진에 메뉴와 본문이 섞여 있다면 필요한 부분을 선택해 다시 읽어 보세요. 가격·시간과 제품명은 원문을 확인하세요.
 
@@ -32,14 +34,19 @@
 
 ## Windows 빌드
 
-JDK 17과 Android SDK 36을 설치하고 SDK 위치를 ANDROID_HOME 또는 local.properties의 sdk.dir로 지정합니다.
+JDK 17, Python 3.11 이상, curl, Android SDK 36을 설치하고 SDK 위치를 ANDROID_HOME 또는 local.properties의 sdk.dir로 지정합니다.
 
 ```powershell
 .\prepare-models.ps1
+python prepare-offline.py
 .\gradlew.bat assembleDebug testDebugUnitTest lintDebug
 ```
 
 APK 경로는 `app/build/outputs/apk/debug/app-debug.apk`입니다. 저장소에는 앱 소스와 빌드에 필요한 파일을 포함합니다. 음성 모델 두 개는 준비 스크립트로 받아 APK에 포함하며, ML Kit 번역 모델은 기기에서 준비합니다.
+
+실험용 모델은 APK와 별도로 관리합니다. PC 준비 단계는 `offline.lock.json`의 SHA-256을 확인합니다. 디버그 APK를 설치한 뒤 본인이 승인한 시험 기기에만 `python prepare-offline.py --device <adb-serial>`을 실행합니다. adb가 PATH에 없으면 `--adb`로 실행 파일 경로를 지정합니다. 이 단계는 앱 전용 폴더에만 모델을 복사하며 권한을 변경하지 않습니다. 앱을 삭제하면 모델과 기록이 지워집니다. 설정 변경이나 앱 삭제 없이 같은 서명의 업데이트로 유지하세요.
+
+디버그 빌드의 **모델 선택 → 작은 목소리 비교**에서만 사용자가 시작한 최대 8초의 발화를 같은 조건으로 비교합니다. 화면을 떠나면 취소합니다. 비교 원음과 인식문은 파일에 쓰지 않으며, 앱 캐시의 언어별 마지막 오류율은 다시 시험하거나 지울 수 있습니다.
 
 ## 외부 구성 요소
 
