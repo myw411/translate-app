@@ -1,0 +1,4 @@
+<resources>
+    <string name="save_selection">선택한 %1$d건 저장</string>
+    <string name="ready">오프라인 준비됨 · Google 번역</string>
+</resources>
