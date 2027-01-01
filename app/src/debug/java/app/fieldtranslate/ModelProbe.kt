@@ -27,8 +27,8 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
-            if (group == "live") {
-                LiveProbe(targetContext,samples) { fields -> row(*fields) }.run()
+            if (group == "live" || group == "liveOnly") {
+                LiveProbe(targetContext,samples) { fields -> row(*fields) }.run(group == "liveOnly")
                 finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
                 return
             }

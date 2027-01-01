@@ -15,7 +15,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                          private val report: (Array<out Any>) -> Unit) {
     private fun row(vararg fields: Any) = report(fields)
 
-    fun run() {
+    fun run(liveOnly: Boolean) {
         val clips = (0..5).map { i ->
             val file = File(samples,"en$i.pcm")
             check(file.length() in 3200L..640000L)
@@ -33,6 +33,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
         val terms = loadGlossary(ctx,true)
         translator(false).use { ml ->
             for (profile in listOf(Profile.CONTEXT,Profile.ADAPTIVE,Profile.LIVE)) {
+                if (liveOnly && profile != Profile.LIVE) continue
                 check(profile.available(ctx))
                 Translations.clear()
                 Translations.warmLecture(ctx,profile)
@@ -60,7 +61,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                             line.joinDelayMs,line.text.engine,line.decision,line.source,line.text.body,line.text.warning) },
                         budgetMs=profile.reviewMs,profile=profile)
                     try {
-                        speechEngine(ctx,false,true,glossary,live,clock,
+                        speechEngine(ctx,false,true,glossary,clock,
                             { s,final -> pipe.acceptTimed(s,final,clock) }).use { engine ->
                             var maxLate = 0L
                             val start = monotonicMs()

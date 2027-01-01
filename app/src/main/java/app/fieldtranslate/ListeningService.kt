@@ -200,7 +200,7 @@ class ListeningService : Service() {
                 Translations.warmLecture(this,profile)
             }
             val sink: CaptionSink = pipeline?.let { p -> { raw, final -> p.acceptTimed(raw,final,timing) } } ?: ::submit
-            speechEngine(this,korean,profile.modern,terms,live,timing,sink).use { recognizer ->
+            speechEngine(this,korean,profile.modern,terms,timing,sink).use { recognizer ->
                 val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
                 // Keep reading 100 ms at a time, but absorb occasional slow native decoding steps.
