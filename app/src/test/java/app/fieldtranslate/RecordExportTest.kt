@@ -27,7 +27,7 @@ class RecordExportTest {
     }
 
     @Test fun missingOrWrongDateCannotFallBackToAllRecords() {
-        val request = ExportRequest(ExportKind.PDF, "2027-01-06", longArrayOf(21,22))
+        val request = ExportRequest(ExportKind.TEXT, "2027-01-06", longArrayOf(21,22))
         assertThrows(IllegalStateException::class.java) { request.selectFrom(listOf(photo)) }
         assertThrows(IllegalStateException::class.java) {
             request.selectFrom(listOf(photo,answer.copy(time = "2027-01-07 00:00")))

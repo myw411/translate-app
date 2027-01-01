@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -41,7 +42,7 @@ internal fun prepareSpeechModel(context: Context, korean: Boolean): File {
     return model
 }
 
-internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationContext, "field.db", null, 3) {
+internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationContext, "field.db", null, 4) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -53,6 +54,7 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
             photo BLOB, ir INTEGER NOT NULL DEFAULT 0, vica INTEGER NOT NULL DEFAULT 0
         )""")
         createIndex(db)
+        addEditing(db)
     }
 
     private fun createIndex(db: SQLiteDatabase) {
@@ -67,13 +69,31 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
             db.execSQL("ALTER TABLE entries ADD COLUMN photo BLOB")
             db.execSQL("UPDATE entries SET day=date(time/1000,'unixepoch','localtime'), clock=strftime('%H:%M',time/1000,'unixepoch','localtime')")
         }
-        db.execSQL("ALTER TABLE entries ADD COLUMN ir INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE entries ADD COLUMN vica INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN ir INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE entries ADD COLUMN vica INTEGER NOT NULL DEFAULT 0")
+        }
         if (oldVersion == 2) {
             // The old fields meant an IR candidate company and a VICA review track.
             db.execSQL("UPDATE entries SET ir=(coalesce(company,'')<>''), vica=(coalesce(track,'')<>'')")
         }
         createIndex(db)
+        if (oldVersion < 4) addEditing(db)
+    }
+
+    private fun addEditing(db: SQLiteDatabase) {
+        for (col in listOf("subtitle", "created", "modified", "removed")) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN $col TEXT NOT NULL DEFAULT ''")
+        }
+        db.execSQL("UPDATE entries SET created=day||' '||clock")
+        // Keep record references unique even after deleting the most recent row.
+        db.execSQL("CREATE TABLE journal_sequence (last_id INTEGER NOT NULL)")
+        db.execSQL("INSERT INTO journal_sequence SELECT COALESCE(MAX(id),0) FROM entries")
+    }
+
+    private fun <T> write(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        return db.transaction { block(this) }
     }
 
     private fun Tags.values() = ContentValues().also {
@@ -84,9 +104,14 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
     }
 
     fun save(time: Long, session: String, source: String, original: String, translation: String,
-             tags: Tags = Tags(), photo: ByteArray? = null) {
+             tags: Tags = Tags(), photo: ByteArray? = null, subtitle: String = ""): Long = write { db ->
         val local = java.time.Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
-        writableDatabase.insertOrThrow("entries", null, tags.values().apply {
+        db.execSQL("UPDATE journal_sequence SET last_id=last_id+1")
+        val id = android.database.DatabaseUtils.longForQuery(db,"SELECT last_id FROM journal_sequence",null)
+        db.insertOrThrow("entries", null, tags.values().apply {
+            put("id", id)
+            put("subtitle", subtitle)
+            put("created", local.toLocalDate().toString() + " " + local.toLocalTime().toString().take(5))
             put("time", time)
             put("day", local.toLocalDate().toString())
             put("clock", local.toLocalTime().toString().take(5))
@@ -98,26 +123,61 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
         })
     }
 
-    fun tag(id: Long, tags: Tags) {
-        check(writableDatabase.update("entries", tags.values(), "id=?", arrayOf(id.toString())) == 1)
+    fun update(entry: Entry, replacement: ByteArray? = null) {
+        val values = entry.tags.values().apply {
+            put("day",entry.time.take(10))
+            put("clock",entry.time.takeLast(5))
+            put("modified",java.time.LocalDateTime.now().toString().take(16).replace('T',' '))
+            put("session",entry.name)
+            put("subtitle",entry.subtitle)
+            put("original",entry.original)
+            put("translation",entry.result)
+            if (replacement != null) put("photo",replacement)
+            else if (!entry.hasPhoto) putNull("photo")
+        }
+        check(writableDatabase.update("entries",values,"id=? AND removed=''",arrayOf(entry.id.toString())) == 1)
+    }
+
+    // A short undo window avoids buffering a visit's worth of images in memory.
+    fun remove(ids: List<Long>, ticket: String) = write { db ->
+        require(ticket.isNotBlank() && ids.isNotEmpty())
+        val values = ContentValues().apply { put("removed",ticket) }
+        for (id in ids) {
+            check(db.update("entries",values,"id=? AND removed=''",arrayOf(id.toString())) == 1)
+        }
+    }
+
+    fun undo(ticket: String) {
+        require(ticket.isNotBlank())
+        check(writableDatabase.update("entries",ContentValues().apply { put("removed","") },
+            "removed=?",arrayOf(ticket)) > 0)
+    }
+
+    fun purge(ticket: String) {
+        require(ticket.isNotBlank())
+        writableDatabase.delete("entries","removed=?",arrayOf(ticket))
+    }
+
+    fun purgeInterruptedDeletes() {
+        writableDatabase.delete("entries","removed<>''",null)
     }
 
     fun read(day: LocalDate): List<Entry> {
         val sql = """SELECT id,day||' '||clock,session,source,original,translation,company,note,ir,vica,
-            photo IS NOT NULL FROM entries WHERE day=? ORDER BY time,id"""
+            photo IS NOT NULL,subtitle,modified,created FROM entries WHERE day=? AND removed='' ORDER BY clock,id"""
         return readableDatabase.rawQuery(sql, arrayOf(day.toString())).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val tags = Tags(c.getString(6).orEmpty(), c.getString(7).orEmpty(), c.getInt(8) == 1, c.getInt(9) == 1)
                     add(Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
-                        c.getString(4).orEmpty(), c.getString(5).orEmpty(), tags, c.getInt(10) == 1))
+                        c.getString(4).orEmpty(), c.getString(5).orEmpty(), tags, c.getInt(10) == 1, c.getString(11), c.getString(12), c.getString(13)))
                 }
             }
         }
     }
 
     fun photo(id: Long): ByteArray = readableDatabase.rawQuery(
-        "SELECT photo FROM entries WHERE id=?", arrayOf(id.toString())
+        "SELECT photo FROM entries WHERE id=? AND removed=''", arrayOf(id.toString())
     ).use { c ->
         check(c.moveToFirst() && !c.isNull(0))
         c.getBlob(0)

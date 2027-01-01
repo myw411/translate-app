@@ -22,9 +22,18 @@ internal data class Entry(
     val original: String,
     val result: String,
     val tags: Tags = Tags(),
-    val hasPhoto: Boolean = false
+    val hasPhoto: Boolean = false,
+    val subtitle: String = "",
+    val modified: String = "",
+    val created: String = time
 ) {
     val reference get() = "${time.take(10)}-#$id"
+    val category get() = when (kind) {
+        "원문" -> "강의"
+        "한→영" -> "입력"
+        else -> kind
+    }
+    val headline get() = subtitle.ifBlank { name }
     val title get() = "#$id  ${time.takeLast(5)} · $kind"
     val excerpt get() = when (kind) {
         "문답" -> "질문 $original / 답변 ${result.ifBlank { "미확인" }}"
@@ -35,6 +44,8 @@ internal data class Entry(
 
     fun description(): String = buildList {
         add("[$reference]  $time · $name · $kind")
+        if (subtitle.isNotBlank()) add("소제목  $subtitle")
+        if (modified.isNotBlank()) add("처음 저장  $created · 수정  $modified")
         if (tags.company.isNotBlank()) add("기업  ${tags.company}")
         if (tags.labels.isNotBlank()) add("표시  ${tags.labels}")
         when (kind) {
@@ -85,7 +96,6 @@ internal fun writeTextReport(writer: Writer, entries: List<Entry>) {
 
 internal enum class ExportKind(val mime: String, val suffix: String) {
     TEXT("text/plain", "txt"),
-    PDF("application/pdf", "pdf"),
     PHOTO("image/jpeg", "jpg"),
     PREVIOUS("text/plain", "txt")
 }
