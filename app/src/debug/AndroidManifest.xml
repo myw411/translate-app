@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name=".ModelProbe" android:targetPackage="app.fieldtranslate" />
+    <application>
+        <activity android:name=".VoiceCheck" android:exported="false" />
+    </application>
+</manifest>
