@@ -27,6 +27,11 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
+            if (group == "live") {
+                LiveProbe(targetContext,samples) { fields -> row(*fields) }.run()
+                finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
+                return
+            }
             if (group == "lecture" || group == "trials" || group == "vox" || group == "adaptive") {
                 if (group == "trials") trialRecords()
                 compareLecture()
