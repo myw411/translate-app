@@ -42,7 +42,8 @@ internal fun prepareSpeechModel(context: Context, korean: Boolean): File {
     return model
 }
 
-internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationContext, "field.db", null, 5) {
+internal class Journal(context: Context, dbName: String = "field.db") :
+    SQLiteOpenHelper(context.applicationContext, dbName, null, 6) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -56,6 +57,7 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
         createIndex(db)
         addEditing(db)
         addInputs(db)
+        addLectures(db)
     }
 
     private fun createIndex(db: SQLiteDatabase) {
@@ -81,6 +83,15 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
         createIndex(db)
         if (oldVersion < 4) addEditing(db)
         if (oldVersion < 5) addInputs(db)
+        if (oldVersion < 6) addLectures(db)
+    }
+
+    private fun addLectures(db: SQLiteDatabase) {
+        for (column in listOf("lecture_id","lecture_day","engine"))
+            db.execSQL("ALTER TABLE entries ADD COLUMN $column TEXT NOT NULL DEFAULT ''")
+        for (column in listOf("profile","delay_ms","join_ms"))
+            db.execSQL("ALTER TABLE entries ADD COLUMN $column INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("CREATE INDEX lecture_day_idx ON entries(lecture_day)")
     }
 
     private fun addInputs(db: SQLiteDatabase) {
@@ -159,7 +170,7 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
 
     fun save(time: Long, session: String, source: String, original: String, translation: String,
              tags: Tags = Tags(), photo: ByteArray? = null, subtitle: String = "",
-             inputIds: Set<Long> = emptySet()): Long = write { db ->
+             inputIds: Set<Long> = emptySet(), lecture: LectureStamp? = null): Long = write { db ->
         val local = java.time.Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
         // The selected drafts and the new record change in the same transaction.
         deleteInputs(db,inputIds)
@@ -177,6 +188,14 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
             put("original", original)
             put("translation", translation)
             put("photo", photo)
+            lecture?.let {
+                put("lecture_id",it.id)
+                put("lecture_day",it.day)
+                put("profile",it.profile)
+                put("engine",it.engine)
+                put("delay_ms",it.delayMs)
+                put("join_ms",it.joinMs)
+            }
         })
     }
 
@@ -221,13 +240,16 @@ internal class Journal(context: Context) : SQLiteOpenHelper(context.applicationC
 
     fun read(day: LocalDate): List<Entry> {
         val sql = """SELECT id,day||' '||clock,session,source,original,translation,company,note,ir,vica,
-            photo IS NOT NULL,subtitle,modified,created FROM entries WHERE day=? AND removed='' ORDER BY clock,id"""
-        return readableDatabase.rawQuery(sql, arrayOf(day.toString())).use { c ->
+            photo IS NOT NULL,subtitle,modified,created,lecture_id,lecture_day,profile,engine,delay_ms,join_ms
+            FROM entries WHERE ((day=? AND lecture_day='') OR lecture_day=?) AND removed='' ORDER BY day,clock,id"""
+        return readableDatabase.rawQuery(sql, arrayOf(day.toString(),day.toString())).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val tags = Tags(c.getString(6).orEmpty(), c.getString(7).orEmpty(), c.getInt(8) == 1, c.getInt(9) == 1)
                     add(Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
-                        c.getString(4).orEmpty(), c.getString(5).orEmpty(), tags, c.getInt(10) == 1, c.getString(11), c.getString(12), c.getString(13)))
+                        c.getString(4).orEmpty(), c.getString(5).orEmpty(), tags, c.getInt(10) == 1, c.getString(11), c.getString(12), c.getString(13),
+                        if (c.getString(14).isEmpty()) null else LectureStamp(c.getString(14),c.getString(15),
+                            c.getInt(16),c.getString(17),c.getLong(18),c.getLong(19))))
                 }
             }
         }

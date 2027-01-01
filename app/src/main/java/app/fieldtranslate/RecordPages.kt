@@ -230,14 +230,15 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         val subtitle = input("소제목 (선택)",item.subtitle,true)
         val qa = item.kind == "문답"
         val memo = item.kind == "메모"
-        val batch = item.kind == "입력 묶음"
+        val batch = item.kind == "입력 묶음" || item.kind == "강의 발췌"
         val original = if (memo) null else input(when {
+            item.kind == "강의 발췌" -> "선택한 원문과 번역"
             batch -> "대화 순서 · 한국어와 영어"
             qa -> "질문"
             else -> "원문"
         },item.original)
         val translated = if (memo || batch) null else input(if (qa) "답변 요지 (선택)" else "번역문",item.result)
-        val note = input(if (memo) "메모" else "개인 메모 (선택)",item.tags.note)
+        val note = input(if (memo) "메모 (선택 · 나중에 작성 가능)" else "개인 메모 (선택)",item.tags.note)
         val company = input("기업명 (선택)",item.tags.company,true)
         fun mark(name: String, checked: Boolean) = CheckBox(activity).apply {
             text = name
@@ -262,7 +263,6 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                 tags=Tags(company.text.toString().trim(),note.text.toString().trim(),ir.isChecked,vica.isChecked),
                 hasPhoto=removePhoto?.isChecked != true && (bitmap != null || item.hasPhoto))
             if (changed.name.isEmpty()) { visit.error = "방문명을 입력하세요"; return }
-            if (memo && changed.tags.note.isEmpty()) { note.error = "메모를 입력하세요"; return }
             if (!memo && changed.original.isEmpty() && (qa || changed.result.isEmpty())) {
                 original?.error = if (qa) "질문을 입력하세요" else "내용을 입력하세요"
                 return
@@ -302,7 +302,8 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                         toast(if (create) "기록에 저장했습니다" else "수정한 기록을 저장했습니다")
                         if (generation == version) {
                             after(whenDay)
-                            if (generation == version && !create) open(whenDay,focus=item.id)
+                            if (generation == version && !create)
+                                open(item.lecture?.let { LocalDate.parse(it.day) } ?: whenDay,focus=item.id)
                         }
                     }
                 }
@@ -326,12 +327,12 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
 
     private fun delete(selection: List<Entry>) {
         if (selection.isEmpty()) return
-        val count = selection.size
+        val count = selection.cards().size
         val photos = selection.count { it.hasPhoto }
         val date = day
         val stamp = version
         AlertDialog.Builder(activity).setTitle("기록 $count" + "건을 삭제할까요?")
-            .setMessage("첨부 사진 " + photos + "장도 함께 삭제됩니다. 이미 내보낸 파일은 그대로 남습니다.")
+            .setMessage("선택한 항목 " + selection.size + "개와 첨부 사진 " + photos + "장이 삭제됩니다. 이미 내보낸 파일은 그대로 남습니다.")
             .setNegativeButton("취소",null).setPositiveButton("삭제") { _,_ ->
                 finalizeDeletion()
                 val ticket = java.util.UUID.randomUUID().toString()
@@ -393,12 +394,13 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                 label(body,"사진이나 문답을 저장하면 시간순으로 표시됩니다.",14,false,Ink.soft).gravity = Gravity.CENTER
                 return@work
             }
-            if (focus != null) data.find { it.id == focus }?.let {
-                show(it,data.indexOf(it))
+            val cards = data.cards()
+            if (focus != null) cards.find { group -> group.any { it.id == focus } }?.let {
+                openCard(it,cards.indexOf(it))
                 return@work
             }
             val controls = row(body)
-            label(controls,"기록 " + data.size + "건",18,true)
+            label(controls,"기록 " + cards.size + "건",18,true)
             button(controls,if (summaryOpen) "요약 접기" else "하루 요약",compact=true) {
                 summaryOpen = !summaryOpen
                 open(date)
@@ -415,8 +417,9 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                 }
             }
             button(controls,"선택 삭제",compact=true,danger=true) { select(true) }
-            val visible = data.filter { (filter == "전체" || it.category == filter) && (visitFilter == null || it.name == visitFilter) }
-            if (visible.size != data.size) label(body,(visitFilter ?: filter) + " · " + visible.size + "건",14,true,Ink.blue)
+            val visible = cards.filter { card -> (filter == "전체" || card.first().category == filter) &&
+                (visitFilter == null || card.any { it.name == visitFilter }) }
+            if (visible.size != cards.size) label(body,(visitFilter ?: filter) + " · " + visible.size + "건",14,true,Ink.blue)
             val list = ListView(ctx).apply { divider = null; dividerHeight = 0 }
             if (summaryOpen) {
                 val box = column().apply {
@@ -430,15 +433,15 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             list.adapter = object : BaseAdapter() {
                 override fun getCount() = visible.size
                 override fun getItem(position: Int) = visible[position]
-                override fun getItemId(position: Int) = visible[position].id
+                override fun getItemId(position: Int) = visible[position].first().id
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                     val tile = (convertView?.tag as? Tile) ?: Tile()
-                    tile.bind(visible[position])
+                    tile.bind(visible[position].first(),visible[position].size)
                     return tile.container
                 }
             }
             list.setOnItemClickListener { _,_,position,_ ->
-                visible.getOrNull(position-list.headerViewsCount)?.let { show(it,list.firstVisiblePosition) }
+                visible.getOrNull(position-list.headerViewsCount)?.let { openCard(it,list.firstVisiblePosition) }
             }
             body.addView(list,stretch())
             list.setSelection(start)
@@ -471,9 +474,10 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                 LinearLayout.LayoutParams(dp(17),-2).apply { gravity = Gravity.CENTER_VERTICAL })
             rule(container)
         }
-        fun bind(item: Entry) {
+        fun bind(item: Entry, count: Int) {
             time.text = item.time.takeLast(5)
-            category.text = listOf(item.category,item.name.takeIf { item.subtitle.isNotBlank() }.orEmpty(),item.tags.labels)
+            category.text = listOf(item.category,item.lecture?.let { "${it.profile}번 · ${count}문장" }.orEmpty(),
+                item.name.takeIf { item.subtitle.isNotBlank() }.orEmpty(),item.tags.labels)
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
             val icon = when (item.category) {
                 "문답" -> Icon.CHAT
@@ -504,13 +508,16 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             else "선택한 기록의 글만 저장합니다. 사진은 상세 화면에서 저장하세요.",14,false,Ink.soft)
         val list = ListView(ctx)
         list.choiceMode = ListView.CHOICE_MODE_MULTIPLE
-        list.adapter = ArrayAdapter(activity,android.R.layout.simple_list_item_multiple_choice,rows.map {
-            it.time.takeLast(5) + "  " + it.category + "  ·  " + it.headline + "  " + it.tags.labels + "\n" + it.excerpt.preview(55)
+        val cards = rows.cards()
+        list.adapter = ArrayAdapter(activity,android.R.layout.simple_list_item_multiple_choice,cards.map { card ->
+            val it = card.first()
+            val amount = it.lecture?.let { " · ${card.size}문장 전체" }.orEmpty()
+            it.time.takeLast(5) + "  " + it.category + amount + "  ·  " + it.headline + "  " + it.tags.labels + "\n" + it.excerpt.preview(55)
         })
         val controls = row(body)
         body.addView(list,stretch())
         val action = button(body,"선택",primary=!deleting,danger=deleting) {
-            val selected = rows.filterIndexed { i,_ -> list.isItemChecked(i) }
+            val selected = cards.filterIndexed { i,_ -> list.isItemChecked(i) }.flatten()
             if (deleting) delete(selected) else export(ExportKind.TEXT,selected)
         }
         fun update() {
@@ -519,7 +526,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         }
         fun checkWhere(test: (Entry) -> Boolean) {
             list.clearChoices()
-            rows.forEachIndexed { i,item -> if (test(item)) list.setItemChecked(i,true) }
+            cards.forEachIndexed { i,card -> if (card.all(test)) list.setItemChecked(i,true) }
             list.invalidateViews()
             update()
         }
@@ -530,6 +537,55 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         button(controls,"해제") { checkWhere { false } }
         list.setOnItemClickListener { _,_,_,_ -> update() }
         update()
+    }
+
+    private fun openCard(card: List<Entry>, start: Int) {
+        val head = card.first()
+        val lecture = head.lecture ?: return show(head,start)
+        clear { open(day,start) }
+        val nav = row(body)
+        button(nav,"‹ 기록",compact=true) { open(day,start) }
+        button(nav,"강의 삭제",danger=true,compact=true) { delete(card) }
+        heading(body,head.name)
+        label(body,"${lecture.profile}번  ·  ${head.time.takeLast(5)} ~ ${card.last().time.takeLast(5)}  ·  ${card.size}문장",14,true,Ink.blue)
+        label(body,"눌러서 선택 · 길게 눌러 문장 수정이나 삭제",14,false,Ink.soft)
+        val list = ListView(ctx).apply {
+            choiceMode = ListView.CHOICE_MODE_MULTIPLE
+            adapter = ArrayAdapter(activity,android.R.layout.simple_list_item_multiple_choice,
+                card.mapIndexed { i,e ->
+                    val stamp = requireNotNull(e.lecture)
+                    val timing = if (stamp.delayMs < 0) "" else " · ${stamp.engine} · ${stamp.delayMs} ms"
+                    listOf("${i+1}  ·  ${e.time.takeLast(5)}$timing",e.subtitle,e.result,e.original,
+                        e.tags.labels,e.tags.note).filter(String::isNotBlank).joinToString("\n")
+                })
+        }
+        body.addView(list,stretch())
+        fun selected() = card.filterIndexed { i,_ -> list.isItemChecked(i) }
+        val buttons = row(body)
+        val all = button(buttons,"전체 선택",compact=true) {}
+        val save = button(buttons,"발췌 저장",primary=true) {
+            val record = selected().excerptRecord()
+            editor(record,null) { open(it) }
+        }
+        fun refresh() {
+            save.isEnabled = list.checkedItemCount > 0
+            save.text = ctx.getString(R.string.save_excerpt,list.checkedItemCount)
+            all.text = if (list.checkedItemCount == card.size) "선택 해제" else "전체 선택"
+        }
+        all.setOnClickListener {
+            val selectAll = list.checkedItemCount != card.size
+            for (i in card.indices) list.setItemChecked(i,selectAll)
+            refresh()
+        }
+        list.setOnItemClickListener { _,_,_,_ -> refresh() }
+        list.setOnItemLongClickListener { _,_,i,_ ->
+            AlertDialog.Builder(activity).setTitle("${i+1}번째 문장").setItems(arrayOf("문장 수정","이 문장 삭제")) { _,action ->
+                if (action == 0) editor(card[i],null) {} else delete(listOf(card[i]))
+            }.show()
+            true
+        }
+        refresh()
+        label(body,"선택한 문장만 새 기록에 복사합니다. 강의 원본은 유지됩니다.",13,false,Ink.soft)
     }
 
     private fun show(entry: Entry, start: Int) {
@@ -572,6 +628,8 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         if (entry.kind == "문답") {
             section("질문",entry.original)
             section("답변",entry.result.ifBlank { "미확인" })
+        } else if (entry.kind == "강의 발췌") {
+            section("강의 발췌 · 원문과 번역",entry.original)
         } else if (entry.kind == "입력 묶음") {
             section("입력 번역 · 한국어와 영어",entry.original)
         } else if (entry.kind != "메모") {
@@ -579,6 +637,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             section(if (entry.hasPhoto) "사진 인식 원문" else "원문",entry.original)
         }
         if (entry.tags.note.isNotBlank()) section("메모",entry.tags.note)
+        else if (entry.kind == "메모") button(panel,"메모 추가") { editor(entry,null) {} }
         if (entry.kind == "사진") button(panel,"앨범에서 사진 교체") { onPhoto(entry,null) }
         if (entry.modified.isNotBlank()) {
             gap(panel)

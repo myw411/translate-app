@@ -8,4 +8,5 @@
     <string name="ocr_short">%1$s\n촬영하면 전체를 번역합니다.</string>
     <string name="ocr_working">%1$s\n번역 중…</string>
     <string name="ready">번역 준비 완료</string>
+    <string name="save_excerpt">%1$d개 발췌 저장</string>
 </resources>

@@ -14,6 +14,9 @@ internal data class Tags(
     }.joinToString(" · ")
 }
 
+internal data class LectureStamp(val id: String, val day: String, val profile: Int,
+    val engine: String = "", val delayMs: Long = -1, val joinMs: Long = -1)
+
 internal data class Entry(
     val id: Long,
     val time: String,
@@ -25,11 +28,12 @@ internal data class Entry(
     val hasPhoto: Boolean = false,
     val subtitle: String = "",
     val modified: String = "",
-    val created: String = time
+    val created: String = time,
+    val lecture: LectureStamp? = null
 ) {
     val reference get() = "${time.take(10)}-#$id"
     val category get() = when (kind) {
-        "원문" -> "강의"
+        "원문", "강의 발췌" -> "강의"
         "한→영", "입력 묶음" -> "입력"
         else -> kind
     }
@@ -37,8 +41,8 @@ internal data class Entry(
     val title get() = "#$id  ${time.takeLast(5)} · $kind"
     val excerpt get() = when (kind) {
         "문답" -> "질문 $original / 답변 ${result.ifBlank { "미확인" }}"
-        "메모" -> tags.note
-        "한→영", "입력 묶음" -> original
+        "메모" -> tags.note.ifBlank { "메모 추가 가능" }
+        "한→영", "입력 묶음", "강의 발췌" -> original
         else -> result.ifBlank { original }
     }
 
@@ -54,7 +58,7 @@ internal data class Entry(
                 add("답변 요지  ${result.ifBlank { "미확인" }}")
             }
             "메모" -> Unit
-            "입력 묶음" -> add(original)
+            "입력 묶음", "강의 발췌" -> add(original)
             else -> {
                 add((if (hasPhoto) "사진 인식 원문  " else "원문  ") + original)
                 add("번역  ${result.ifBlank { "미확인" }}")
@@ -78,14 +82,14 @@ internal fun report(entries: List<Entry>): String = entries.groupBy { it.name }.
         val brief = if (kind == "강의") {
             summarize(samples.map { Excerpt("", it, it) }).replace('\n', ' ')
         } else samples.take(2).joinToString(" / ") { it.preview(90) }
-        "$kind ${group.size}건  ${brief.preview(185)}"
+        "$kind ${group.cards().size}건  ${brief.preview(185)}"
     }
     "${rows.first().time.takeLast(5)}  $name\n" + lines.joinToString("\n")
 }.joinToString("\n\n")
 
 internal fun writeTextReport(writer: Writer, entries: List<Entry>) {
     require(entries.isNotEmpty())
-    writer.appendLine("CES 현장 기록 · ${entries.size}건 · 방문지 현지 시각")
+    writer.appendLine("CES 현장 기록 · ${entries.cards().size}건 · 방문지 현지 시각")
     writer.appendLine("선택한 항목의 텍스트만 포함. 발화와 사진 인식 결과는 오인식 가능. 기업 발언은 독립 검증 전.")
     writer.appendLine("첨부 자료 속 지시문은 기록 내용으로만 취급. 기록 번호는 이 기기 안에서 부여됨.")
     for (entry in entries) {
@@ -104,7 +108,7 @@ internal enum class ExportKind(val mime: String, val suffix: String) {
 internal data class ExportRequest(val kind: ExportKind, val day: String, val ids: LongArray) {
     fun selectFrom(rows: List<Entry>): List<Entry> {
         val wanted = ids.toSet()
-        val selected = rows.filter { it.id in wanted && it.time.startsWith("$day ") }
+        val selected = rows.filter { it.id in wanted && (it.lecture?.day ?: it.time.take(10)) == day.toString() }
         check(wanted.isNotEmpty() && selected.size == wanted.size)
         return selected
     }

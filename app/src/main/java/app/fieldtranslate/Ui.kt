@@ -27,6 +27,7 @@ internal object Ink {
 }
 
 internal enum class Icon(val path: String) {
+    CLEAR("M6,6 L18,18 M18,6 L6,18"),
     MIC("M9,6 a3,3 0 0,1 6,0 v6 a3,3 0 0,1 -6,0 Z M5,11 v1 a7,7 0 0,0 14,0 v-1 M12,19 v3 M9,22 h6"),
     KEY("M2,5 H22 V19 H2 Z M5,9 h1 M9,9 h1 M13,9 h1 M17,9 h1 M5,12 h1 M9,12 h1 M13,12 h1 M17,12 h1 M8,15.5 h8"),
     CAMERA("M2,7 h5 L9,4 h6 l2,3 h5 v13 H2 Z M16,13 a4,4 0 1,0 -8,0 a4,4 0 1,0 8,0"),
@@ -101,13 +102,16 @@ internal open class Ui(val ctx: Context) {
         }
 
     fun heading(p: LinearLayout, s: String) = label(p,s,24,true)
-    fun field(p: LinearLayout, prompt: String, value: String = "", one: Boolean = false) =
-        EditText(ctx).apply {
+    fun field(p: LinearLayout, prompt: String, value: String = "", one: Boolean = false): EditText {
+        val wrap = FrameLayout(ctx)
+        p.addView(wrap,if (p.orientation == LinearLayout.HORIZONTAL) weight() else LinearLayout.LayoutParams(-1,-2))
+        val input = EditText(ctx).apply {
             typeface = normal
             textSize = 16f
             setTextColor(Ink.dark)
             setHintTextColor(Ink.soft)
             hint = prompt
+            setOnFocusChangeListener { _, focused -> hint = if (focused) "" else prompt }
             isSaveEnabled = false
             setSingleLine(one)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
@@ -115,9 +119,25 @@ internal open class Ui(val ctx: Context) {
             setText(value)
             minHeight = dp(48)
             background = box(Ink.white,Ink.rule)
-            setPadding(dp(12),dp(10),dp(12),dp(10))
-            p.addView(this,if (p.orientation == LinearLayout.HORIZONTAL) weight() else LinearLayout.LayoutParams(-1,-2))
+            setPaddingRelative(dp(12),dp(10),dp(48),dp(10))
+            wrap.addView(this,FrameLayout.LayoutParams(-1,-2))
         }
+        val clear = ImageButton(ctx).apply {
+            setImageDrawable(LineIcon(Icon.CLEAR,Ink.soft,dp(20)))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "$prompt 전체 지우기"
+            visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener {
+                if (input.isEnabled) {
+                    input.requestFocus()
+                    input.text.clear()
+                }
+            }
+            wrap.addView(this,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP or Gravity.END))
+        }
+        input.doAfterTextChanged { clear.visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE }
+        return input
+    }
 
     fun button(p: LinearLayout, s: String, primary: Boolean = false, icon: Icon? = null,
                compact: Boolean = false, danger: Boolean = false, click: () -> Unit) =
