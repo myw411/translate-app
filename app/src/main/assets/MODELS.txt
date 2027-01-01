@@ -1,0 +1,4 @@
+Vosk Android API and Vosk speech recognition models are distributed by Alpha Cephei.
+vosk-model-small-en-us-0.15 and vosk-model-small-ko-0.22 are licensed under Apache License 2.0.
+https://alphacephei.com/vosk/models
+See APACHE-2.0.txt. The original models are included without modification.
