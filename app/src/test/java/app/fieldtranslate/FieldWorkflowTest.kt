@@ -19,6 +19,15 @@ class FieldWorkflowTest {
     private fun line(word: String, y: Int, group: Int = 1, x: Int = 0) =
         PrintedLine(word,x,y,20,group)
 
+    @Test fun wrappedProductNamesStayInTheirSentenceAcrossOcrBlocks() {
+        val units = paragraphs(listOf(line("Designed for",10),line("Nova",40,2),
+            line("Connects Wave and",80,3),line("Orbit devices",109,4),
+            line("Choose from",145,5),line("Another panel",170,6,230)))
+        assertEquals(listOf("Designed for Nova","Connects Wave and Orbit devices",
+            "Choose from","Another panel"),units)
+        assertEquals("Nova용",protectNames(units.first()).restore("Z K 1용"))
+    }
+
     @Test fun listEntriesRemainIndependentOfTimestampsAndOtherPanels() {
         val lines = listOf(line("Overview",0,0),line("Yesterday",30),
             line("Range on a",55),line("single charge",80),line("2 days ago",105),
