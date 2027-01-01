@@ -27,6 +27,11 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
+            if (group == "lecture") {
+                compareLecture()
+                finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
+                return
+            }
             for (ko in listOf(false,true)) {
                 val lang = if (ko) "ko" else "en"
                 if (group.isNotEmpty() && !group.contains(lang)) continue
@@ -118,5 +123,76 @@ class ModelProbe : Instrumentation() {
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED,Bundle().apply { putString("failure",e.stackTraceToString().take(1600)) })
         }
+    }
+
+    // Fixed, invented inputs only. No microphone, recognition, journal or profile preference access.
+    private fun compareLecture() {
+        val examples = listOf(
+            "The screen is easy to read.",
+            "The braking distance is fifteen centimeters, not fifty.",
+            "The sensor sends a warning in 25 milliseconds.",
+            "We use sensor fusion to reduce false positives.",
+            "The device detects obstacles but does not avoid them.",
+            "Our depth camera provides haptic feedback.",
+            "At first, we focused on early stage investing.",
+            "The battery lasts for eight hours, even when the device is offline.",
+            "Um, we designed the prototype for indoor navigation, but it also works outdoors.",
+            "Why does the software need to send data to the cloud if it can process everything on the device?",
+            "When a sensor fails, the robot slows down so that the operator has enough time to take control.",
+            "Instead of asking users to change their habits, we changed the design to fit their daily routine.",
+            "The system does not store voice recordings or send them to a server.",
+            "We reduced power consumption by 20 percent without changing the sampling rate.",
+            "If you have a question about the prototype, please talk to our engineers after the presentation.",
+            "The company expects to begin series production in 2028.",
+            "The depth cameras detect nearby objects, while the ultrasonic sensors measure the distance.",
+            "An emergency stop does not require a network connection."
+        )
+        val terms = loadGlossary(targetContext,true)
+        translator(false).use { ml ->
+            for (profile in listOf(Profile.LIGHT,Profile.FIELD,Profile.LECTURE)) {
+                Translations.clear()
+                if (profile != Profile.LECTURE) {
+                    for ((i,source) in examples.withIndex()) {
+                        val start = now()
+                        val answer = Tasks.await(Translations.translate(targetContext,ml,false,source,profile))
+                        val elapsed = now()-start
+                        row("lecture",profile.name,i,elapsed,elapsed,"base",answer)
+                    }
+                    continue
+                }
+                Translations.warmLecture(targetContext)
+                val closed = java.util.concurrent.CountDownLatch(1)
+                val wait = java.util.concurrent.Semaphore(0)
+                val starts = LongArray(examples.size)
+                val first = LongArray(examples.size) { -1L }
+                val preview = Array(examples.size) { "" }
+                val pipeline = LecturePipeline(terms,
+                    fast = { Tasks.await(ml.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
+                    review = { input, deadline, done -> Translations.review(targetContext,input,deadline,done) },
+                    display = { lines ->
+                        val i = lines.last().id.toInt()-1
+                        if (first[i] < 0) {
+                            first[i] = now()-starts[i]
+                            preview[i] = lines.last().text.saved()
+                        }
+                    },
+                    save = { line ->
+                        val i = line.id.toInt()-1
+                        row("lecture",profile.name,i,first[i],now()-starts[i],line.text.engine,line.text.saved(),preview[i])
+                        wait.release()
+                    })
+                try {
+                    for ((i,source) in examples.withIndex()) {
+                        starts[i] = now()
+                        pipeline.accept(source,true)
+                        check(wait.tryAcquire(20,java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                } finally {
+                    pipeline.finish { closed.countDown() }
+                    check(closed.await(20,java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }
+        }
+        Translations.clear()
     }
 }
