@@ -1,0 +1,5 @@
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.otf binary
+app/src/main/assets/*.txt text eol=lf
