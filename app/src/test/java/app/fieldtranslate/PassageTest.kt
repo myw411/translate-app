@@ -54,4 +54,24 @@ class PassageTest {
         assertTrue(parts.all { it.length <= 300 })
         assertEquals(text,parts.joinToString(" "))
     }
+
+    private fun reading(text: String,confidence: Float = .65f,angle: Float = 0f) =
+        LineRead(PrintedLine(text,0,0,20,1),text.split(' ').map { WordRead(it,confidence) },angle)
+
+    @Test fun alternateReadingOnlyResolvesCloseMatchesWithStrongerEvidence() {
+        val first = reading("Please open thc door for room 14 by model AX5")
+        val second = reading("Please open the door for room 19 by model AX6",.9f)
+        val review = reviewPassage(listOf(first),listOf(second))
+        assertEquals("Please open the door for room 14 by model AX5",review.lines.single().text)
+        assertEquals(setOf("the","14","AX5"),review.verify)
+        assertEquals(first.line,reviewPassage(listOf(first),listOf(second,second)).lines.single())
+        assertEquals(second.line,reviewPassage(listOf(second),listOf(first)).lines.single())
+        assertEquals(first.line,reviewPassage(listOf(first),emptyList()).lines.single())
+    }
+
+    @Test fun angleIgnoresShortLabelsAndOutliers() {
+        val rows = listOf(.5f,1f,1.5f,40f).map { reading("This is a sentence.",angle=it) }
+        assertEquals(1f,pageAngle(rows+reading("UP",angle=7.5f)),.01f)
+        assertEquals(0f,pageAngle(rows.take(2)),.01f)
+    }
 }

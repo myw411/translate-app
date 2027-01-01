@@ -17,6 +17,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.lifecycle.Lifecycle
 import com.google.mlkit.nl.translate.Translator
@@ -60,6 +61,7 @@ internal class CameraPage(
     private lateinit var panel: LinearLayout
     private var translationRunning = false
     private var keepNames = true
+    private var verifyWords = emptySet<String>()
     private var passage = false
     private var recognizedLines = emptyList<PrintedLine>()
     private lateinit var photoHeading: TextView
@@ -126,6 +128,7 @@ internal class CameraPage(
         snapshot = null
         entry = null
         recognizedLines = emptyList()
+        verifyWords = emptySet()
         text = ""
         translation = ""
         lastRead = ""
@@ -228,6 +231,7 @@ internal class CameraPage(
         passage = false
         keepNames = true
         recognizedLines = emptyList()
+        verifyWords = emptySet()
         panel = scroller(body,height)
         caption = label(panel,"영문을 화면에 맞춰 주세요.",18,true)
         fit(caption,18,16)
@@ -432,6 +436,10 @@ internal class CameraPage(
     private fun correct() {
         val container = column().apply { setPadding(dp(16),0,dp(16),0) }
         label(container,"지문은 문장별로, 표지·메뉴는 줄별로 번역합니다. 잘못 읽은 철자를 고쳐 주세요.",14,false,Ink.soft)
+        if (verifyWords.isNotEmpty()) {
+            label(container,"두 번 읽었을 때 달랐던 단어",14,true,Ink.blue)
+            label(container,verifyWords.joinToString(" · ",limit=14),15)
+        }
         val prose = CheckBox(ctx).apply {
             text = "긴 지문으로 읽기"
             isChecked = passage
@@ -457,7 +465,10 @@ internal class CameraPage(
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (input.text.isBlank()) { input.error = "원문을 입력하세요"; return@setOnClickListener }
             dialog.dismiss()
-            if (initial != input.text.toString()) recognizedLines = emptyList()
+            if (initial != input.text.toString()) {
+                recognizedLines = emptyList()
+                verifyWords = emptySet()
+            }
             passage = prose.isChecked
             keepNames = preserve.isChecked
             photoHeading.text = if (passage) "지문 번역" else photoTitle
@@ -478,31 +489,86 @@ internal class CameraPage(
         task.addOnCompleteListener { result ->
             done()
             if (ticket != version) return@addOnCompleteListener
-            val lines = result.takeIf { it.isSuccessful }?.result?.textBlocks.orEmpty().flatMapIndexed { i,block ->
-                block.lines.map { line ->
-                    val bounds = line.boundingBox ?: Rect()
-                    PrintedLine(line.text,bounds.left,bounds.top,bounds.height(),i)
+            val reading = result.takeIf { it.isSuccessful }?.result
+            val rows = readings(reading,!live)
+            val lines = rows.map { it.line }
+            val photo = snapshot
+            if (!live && photo != null && rows.size <= 120 && isPassage(lines)) {
+                caption.text = "영어 지문을 다시 확인하는 중…"
+                verify(photo,rows,ticket)
+            } else showReading(lines,ticket,reading == null)
+        }
+    }
+
+    private fun readings(result: com.google.mlkit.vision.text.Text?,detail: Boolean): List<LineRead> =
+        result?.textBlocks.orEmpty().flatMapIndexed { i,block ->
+            block.lines.map { line ->
+                val bounds = line.boundingBox ?: Rect()
+                val printed = PrintedLine(line.text,bounds.left,bounds.top,bounds.height(),i)
+                val words = if (detail) line.elements.map { WordRead(it.text,it.confidence) } else emptyList()
+                LineRead(printed,words,if (detail) line.angle else 0f)
+            }
+        }
+
+    /** A temporary, bounded copy for OCR. Never replaces the display, source or saved JPEG. */
+    private fun contrastCopy(image: Bitmap,angle: Float): Bitmap {
+        val edge = maxOf(image.width,image.height)
+        val factor = minOf(1.4f,1660f/edge)
+        val w = maxOf(1,(image.width*factor).toInt())
+        val h = maxOf(1,(image.height*factor).toInt())
+        val margin = (edge*factor*kotlin.math.abs(Math.sin(Math.toRadians(angle.toDouble())))/2).toInt()+2
+        val copy = createBitmap(w+margin*2,h+margin*2)
+        val canvas = Canvas(copy)
+        canvas.drawColor(Color.WHITE)
+        canvas.rotate(-angle,copy.width/2f,copy.height/2f)
+        val gray = floatArrayOf(.54f,1.06f,.2f,0f,-105f)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(gray+gray+gray+floatArrayOf(0f,0f,0f,1f,0f))
+        }
+        canvas.drawBitmap(image,null,Rect(margin,margin,w+margin,h+margin),paint)
+        return copy
+    }
+
+    private fun verify(image: Bitmap,first: List<LineRead>,ticket: Int) {
+        worker.execute {
+            val copy = runCatching { contrastCopy(image,pageAngle(first)) }.getOrNull()
+            main.execute render@{
+                if (ticket != version) return@render
+                val task = copy?.let { runCatching { reader.value.process(InputImage.fromBitmap(it,0)) }.getOrNull() }
+                if (task == null) {
+                    showReading(first.map { it.line },ticket)
+                    return@render
+                }
+                task.addOnCompleteListener { result ->
+                    if (ticket != version) return@addOnCompleteListener
+                    val second = readings(result.takeIf { it.isSuccessful }?.result,true)
+                    val reviewed = reviewPassage(first,second)
+                    verifyWords = reviewed.verify
+                    showReading(reviewed.lines,ticket)
                 }
             }
-            if (!live) {
-                recognizedLines = lines
-                passage = isPassage(lines)
-                keepNames = !passage
-                photoHeading.text = if (passage) "지문 번역" else photoTitle
-            }
-            val current = layoutText(lines,passage)
-            if (current.isEmpty()) {
-                caption.text = if (!result.isSuccessful) "글자를 읽지 못했습니다. 다시 시도하세요."
-                    else if (live) "영어 글자에 초점을 맞춰 주세요."
-                    else "영어 글자를 찾지 못했어요. 영역을 선택하거나 원문을 입력하세요."
-                lastRead = ""
-                text = ""
-                translation = ""
-                source.text = ""
-                return@addOnCompleteListener
-            }
-            if (!live || lastRead != current) translate(current,ticket)
         }
+    }
+
+    private fun showReading(lines: List<PrintedLine>,ticket: Int,failed: Boolean = false) {
+        if (!live) {
+            recognizedLines = lines
+            passage = isPassage(lines)
+            keepNames = !passage
+            photoHeading.text = if (passage) "지문 번역" else photoTitle
+        }
+        val current = layoutText(lines,passage)
+        if (current.isEmpty()) {
+            caption.text = if (failed) "글자를 읽지 못했습니다. 다시 시도하세요."
+                else if (live) "영어 글자에 초점을 맞춰 주세요."
+                else "영어 글자를 찾지 못했어요. 영역을 선택하거나 원문을 입력하세요."
+            lastRead = ""
+            text = ""
+            translation = ""
+            source.text = ""
+            return
+        }
+        if (!live || lastRead != current) translate(current,ticket)
     }
 
     fun modelReady() {
