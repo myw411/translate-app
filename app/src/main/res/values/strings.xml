@@ -1,4 +1,7 @@
 <resources>
     <string name="save_selection">선택한 %1$d건 저장</string>
-    <string name="ready">오프라인 준비됨 · Google 번역</string>
+    <string name="delete_selection">선택한 %1$d건 삭제</string>
+    <string name="ocr_short">%1$s\n촬영하면 전체를 번역합니다.</string>
+    <string name="ocr_working">%1$s\n번역 중…</string>
+    <string name="ready">번역 준비 완료</string>
 </resources>
