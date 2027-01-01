@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 class ListeningService : Service() {
     companion object {
+        @Volatile var conversationAllowed = false
         @Volatile var question = ""
         @Volatile var answer = ""
         @Volatile var storageFailed = false
@@ -28,13 +29,13 @@ class ListeningService : Service() {
             if (active) return
             question = ""
             answer = ""
-            caption = "듣기를 누르면 자막이 시작됩니다."
+            caption = "듣기 시작을 누르면 번역이 표시됩니다."
             original = ""
         }
         const val STOP = "app.fieldtranslate.STOP"
         @Volatile var active = false
             private set
-        @Volatile var caption = "듣기를 누르면 자막이 시작됩니다."
+        @Volatile var caption = "듣기 시작을 누르면 번역이 표시됩니다."
             private set
         @Volatile var original = ""
             private set
@@ -52,6 +53,11 @@ class ListeningService : Service() {
             return START_NOT_STICKY
         }
         if (active) return START_NOT_STICKY
+        val requestedTalk = intent.getBooleanExtra("talk",false)
+        if (requestedTalk && !conversationAllowed) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val channel = "listening"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(channel, "마이크 사용", NotificationManager.IMPORTANCE_LOW)
@@ -62,11 +68,17 @@ class ListeningService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), options)
         val notification = Notification.Builder(this, channel)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("현장 통역 · 듣는 중").setContentIntent(open)
+            .setContentTitle(if (requestedTalk) "대화 · 듣는 중" else "강의 · 듣는 중").setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "중지", stop).build())
             .build()
-        startForeground(1, notification)
+        try {
+            startForeground(1, notification)
+        } catch (_: SecurityException) {
+            caption = "마이크 권한을 확인하세요."
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         storageFailed = false
         active = true
         running.set(true)
@@ -76,7 +88,7 @@ class ListeningService : Service() {
         koreanInput = korean
         turn++
         val session = intent.getStringExtra("session") ?: "현장 대화"
-        talk = intent.getBooleanExtra("talk", false)
+        talk = requestedTalk
         if (visit != session || !talk) {
             question = ""
             answer = ""
@@ -94,6 +106,7 @@ class ListeningService : Service() {
         val translation = Executors.newSingleThreadExecutor()
         val archive = Executors.newSingleThreadExecutor()
         val conversation = talk
+        fun permitted() = running.get() && (!conversation || conversationAllowed)
         val previewBusy = AtomicBoolean()
         var failure: String? = null
         var lastPreview = 0L
@@ -144,7 +157,7 @@ class ListeningService : Service() {
         try {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             val path = prepareSpeechModel(this, korean)
-            if (!running.get()) return
+            if (!permitted()) return
             Model(path.path).use { model ->
                 Recognizer(model, 16000f).use { recognizer ->
                     val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -152,15 +165,16 @@ class ListeningService : Service() {
                     val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 16384))
                     try {
-                        if (running.get()) {
+                        if (permitted()) {
                             recorder.startRecording()
                             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "마이크를 시작할 수 없습니다." }
                             caption = "듣는 중…"
                         }
                         val buffer = ShortArray(1600)
                         var previousPartial = ""
-                        while (running.get()) {
+                        while (permitted()) {
                             val count = recorder.read(buffer, 0, buffer.size)
+                            if (conversation && !conversationAllowed) break
                             check(count > 0) { "마이크 입력이 중단되었습니다 ($count)." }
                             if (recognizer.acceptWaveForm(buffer, count)) {
                                 submit(JSONObject(recognizer.result).optString("text"), true)
