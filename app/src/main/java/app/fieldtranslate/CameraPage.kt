@@ -60,6 +60,10 @@ internal class CameraPage(
     private lateinit var panel: LinearLayout
     private var translationRunning = false
     private var keepNames = true
+    private var passage = false
+    private var recognizedLines = emptyList<PrintedLine>()
+    private lateinit var photoHeading: TextView
+    private val photoTitle get() = if (entry == null) "사진 번역" else "사진 다시 읽기"
 
     private val permission = activity.activityResultRegistry.register(
         "camera-permission",activity,ActivityResultContracts.RequestPermission()
@@ -121,6 +125,7 @@ internal class CameraPage(
         original = null
         snapshot = null
         entry = null
+        recognizedLines = emptyList()
         text = ""
         translation = ""
         lastRead = ""
@@ -220,6 +225,9 @@ internal class CameraPage(
     }
 
     private fun captions(height: Int) {
+        passage = false
+        keepNames = true
+        recognizedLines = emptyList()
         panel = scroller(body,height)
         caption = label(panel,"영문을 화면에 맞춰 주세요.",18,true)
         fit(caption,18,16)
@@ -366,7 +374,7 @@ internal class CameraPage(
         snapshot = image
         body.removeAllViews()
         val header = row(body)
-        heading(header,if (entry == null) "사진 번역" else "사진 다시 읽기")
+        photoHeading = heading(header,photoTitle)
         button(header,if (entry == null) "닫기" else "기록으로",compact=true) { cancelOrOff() }
         if (entry == null) sessionField()
         val photo = ImageView(ctx).apply {
@@ -423,23 +431,42 @@ internal class CameraPage(
 
     private fun correct() {
         val container = column().apply { setPadding(dp(16),0,dp(16),0) }
-        label(container,"줄마다 따로 번역합니다. 문장이 이어지면 줄을 붙여 주세요.",14,false,Ink.soft)
+        label(container,"지문은 문장별로, 표지·메뉴는 줄별로 번역합니다. 잘못 읽은 철자를 고쳐 주세요.",14,false,Ink.soft)
+        val prose = CheckBox(ctx).apply {
+            text = "긴 지문으로 읽기"
+            isChecked = passage
+            container.addView(this)
+        }
         val preserve = CheckBox(ctx).apply {
             text = "영문 이름 유지 (자동 추정)"
             isChecked = keepNames
             container.addView(this)
         }
         val input = field(container,"영어 원문",text)
+        var initial = text
+        prose.setOnCheckedChangeListener { _,enabled ->
+            preserve.isChecked = !enabled
+            if (recognizedLines.isNotEmpty() && input.text.toString() == initial) {
+                initial = layoutText(recognizedLines,enabled)
+                input.setText(initial)
+            }
+        }
         val dialog = AlertDialog.Builder(activity).setTitle("원문 수정")
             .setView(ScrollView(ctx).apply { addView(container) })
             .setNegativeButton("취소",null).setPositiveButton("다시 번역",null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (input.text.isBlank()) { input.error = "원문을 입력하세요"; return@setOnClickListener }
             dialog.dismiss()
+            if (initial != input.text.toString()) recognizedLines = emptyList()
+            passage = prose.isChecked
             keepNames = preserve.isChecked
+            photoHeading.text = if (passage) "지문 번역" else photoTitle
             translate(input.text.toString().trim(),++version)
         }
     }
+
+    private fun layoutText(lines: List<PrintedLine>, prose: Boolean): String =
+        (if (prose) passageParagraphs(lines) else paragraphs(lines)).joinToString("\n")
 
     private fun recognize(image: InputImage,ticket: Int,done: () -> Unit) {
         val task = runCatching { reader.value.process(image) }.getOrNull()
@@ -457,7 +484,13 @@ internal class CameraPage(
                     PrintedLine(line.text,bounds.left,bounds.top,bounds.height(),i)
                 }
             }
-            val current = paragraphs(lines).joinToString("\n")
+            if (!live) {
+                recognizedLines = lines
+                passage = isPassage(lines)
+                keepNames = !passage
+                photoHeading.text = if (passage) "지문 번역" else photoTitle
+            }
+            val current = layoutText(lines,passage)
             if (current.isEmpty()) {
                 caption.text = if (!result.isSuccessful) "글자를 읽지 못했습니다. 다시 시도하세요."
                     else if (live) "영어 글자에 초점을 맞춰 주세요."
@@ -488,7 +521,7 @@ internal class CameraPage(
             if (!live) save.isEnabled = true
             return
         }
-        val units = translationUnits(value)
+        val units = translationUnits(value,passage)
         val answers = mutableListOf<String>()
         val cache = mutableMapOf<String,String>()
         val count = if (live) minOf(units.size,5) else units.size
