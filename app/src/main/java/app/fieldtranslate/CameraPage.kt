@@ -611,7 +611,7 @@ internal class CameraPage(
             }
             val masked = if (keepNames) protectNames(phrase) else ProtectedPhrase(phrase,emptyList())
             fun request(input: ProtectedPhrase) {
-                translator.translate(input.input).addOnCompleteListener { result ->
+                Translations.translate(ctx,translator,false,input.input).addOnCompleteListener { result ->
                     if (ticket != version) return@addOnCompleteListener
                     if (result.isSuccessful) {
                         val restored = input.restore(result.result)

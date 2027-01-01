@@ -1,4 +1,5 @@
 <resources>
+    <string name="opus_fallback">일부 번역에 ML Kit로 재시도했습니다</string>
     <string name="save_sentences">%1$d문장 모아 저장</string>
     <string name="input_batch">문장 모음 %1$d</string>
     <string name="input_pending">%1$d건 번역 중 · 다음 문장을 입력해도 됩니다</string>

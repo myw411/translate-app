@@ -127,6 +127,12 @@ class MainActivity : ComponentActivity() {
 
     private fun prepare() {
         if (preparing || ready) return
+        val profile = Profile.selected(this)
+        if (profile.opus && profile.available(this)) {
+            ready = true
+            status.text = getString(R.string.ready)
+            return
+        }
         preparing = true
         status.text = "번역 모델 준비 중 · 처음에는 인터넷이 필요합니다"
         val conditions = DownloadConditions.Builder().build()
@@ -195,6 +201,7 @@ class MainActivity : ComponentActivity() {
                 if (source.text.toString() != ListeningService.original) source.text = ListeningService.original
                 if (caption.text.toString() != ListeningService.caption) caption.text = ListeningService.caption
             }
+            if (Translations.fallback) status.setText(R.string.opus_fallback)
             if (ListeningService.storageFailed && ready) status.text = "저장 공간 확인 필요 · 강의 기록 실패"
             if (lastActive && !active && ready && !ListeningService.storageFailed) status.text = getString(R.string.ready)
             lastActive = active
@@ -210,7 +217,10 @@ class MainActivity : ComponentActivity() {
             session = ListeningService.visit
         }
         with(u) {
-            heading(body,"통역")
+            val header = row(body)
+            heading(header,"통역").layoutParams = weight()
+            button(header,"모델 선택",compact=true) { chooseProfile() }
+            label(body,Profile.selected(ctx).title,13,false,Ink.soft)
             val modes = row(body)
             fun select(t: Boolean) {
                 if (ListeningService.active || requestMic) { toast("듣기를 중지한 뒤 전환하세요."); return }
@@ -253,6 +263,32 @@ class MainActivity : ComponentActivity() {
             }
             gap(body,6)
         }
+    }
+
+    private fun chooseProfile() {
+        if (ListeningService.active || requestMic || inputs.pending > 0)
+            return u.toast("듣기나 번역이 끝난 뒤 선택하세요.")
+        val current = Profile.selected(this)
+        val labels = Profile.entries.map { it.title + if (it.available(this)) "" else " · 준비 필요" }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("영어 Moonshine · 한국어 Zipformer")
+            .setSingleChoiceItems(labels.toTypedArray(),current.ordinal) { dialog, index ->
+                val profile = Profile.entries[index]
+                if (!profile.available(this)) {
+                    u.toast("PC에서 모델 준비를 완료해 주세요.")
+                    return@setSingleChoiceItems
+                }
+                getSharedPreferences("offline",0).edit { putString("profile",profile.name) }
+                Translations.clear()
+                ready = false
+                voicePage()
+                prepare()
+                dialog.dismiss()
+            }.setNegativeButton("닫기",null).apply {
+                val check = Intent().setClassName(this@MainActivity,packageName+".VoiceCheck")
+                if (runCatching { packageManager.getActivityInfo(check.component!!,0) }.isSuccess)
+                    setNeutralButton("작은 목소리 비교") { _,_ -> startActivity(check) }
+            }.show()
     }
 
     private fun requestListening() {
@@ -341,7 +377,7 @@ class MainActivity : ComponentActivity() {
                 val turn = inputs.request(visit,phrase,now) ?: return@button
                 getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken,0)
                 refreshInput?.invoke()
-                reverse.translate(turn.source).addOnCompleteListener { task ->
+                Translations.translate(ctx,reverse,true,turn.source).addOnCompleteListener { task ->
                     if (!isDestroyed) {
                         val result = if (task.isSuccessful) task.result else null
                         val completed = inputs.finish(turn.id,result)

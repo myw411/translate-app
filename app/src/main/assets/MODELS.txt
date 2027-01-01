@@ -2,3 +2,20 @@ Vosk Android API and Vosk speech recognition models are distributed by Alpha Cep
 vosk-model-small-en-us-0.15 and vosk-model-small-ko-0.22 are licensed under Apache License 2.0.
 https://alphacephei.com/vosk/models
 See APACHE-2.0.txt. The original models are included without modification.
+
+Optional experiment models prepared separately on the developer PC:
+Moonshine AI Small Streaming English and moonshine-voice 0.1.6 (MIT)
+https://github.com/moonshine-ai/moonshine/tree/v0.1.6
+https://huggingface.co/moonshine-ai/moonshine-streaming-small
+The Android package uses the full Microsoft ONNX Runtime 1.23.2 (MIT) instead of Moonshine's reduced runtime.
+https://github.com/microsoft/onnxruntime/tree/v1.23.2
+sherpa-onnx 1.12.39 and kangkyu Korean streaming Zipformer 72M chunk 16 (Apache-2.0)
+https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.39
+https://huggingface.co/kangkyu/icefall-asr-ko-streaming-zipformer-72m
+Helsinki-NLP OPUS-MT by the University of Helsinki. Quantized ONNX files from:
+English to Korean (teamwon, CC BY 4.0) https://huggingface.co/teamwon/opus-mt-en-ko-onnx
+https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-ko
+https://creativecommons.org/licenses/by/4.0/
+Korean to English (Xenova) https://huggingface.co/Xenova/opus-mt-ko-en
+https://huggingface.co/Helsinki-NLP/opus-mt-ko-en (Apache-2.0)
+No additional changes were made to the downloaded model weights.

@@ -8,9 +8,6 @@ import android.content.pm.PackageManager
 import android.media.*
 import android.os.IBinder
 import com.google.android.gms.tasks.Tasks
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -100,7 +97,9 @@ class ListeningService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun listen(korean: Boolean, session: String) {
+        val profile = Profile.selected(this)
         val client = translator(korean)
+        val level = if (profile.boost) SpeechLevel() else null
         val journal = Journal(this)
         val revision = AtomicLong()
         val translation = Executors.newSingleThreadExecutor()
@@ -132,7 +131,7 @@ class ListeningService : Service() {
                 try {
                     if (!final && version != revision.get()) return@execute
                     val result = if (text == lastSource) lastTranslation else {
-                        Tasks.await(client.translate(text)).also {
+                        Tasks.await(Translations.translate(this,client,korean,text,profile)).also {
                             lastSource = text
                             lastTranslation = it
                         }
@@ -156,41 +155,33 @@ class ListeningService : Service() {
         }
         try {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            val path = prepareSpeechModel(this, korean)
+            check(profile.available(this)) { "모델을 준비하거나 기존 방식을 선택하세요." }
             if (!permitted()) return
-            Model(path.path).use { model ->
-                Recognizer(model, 16000f).use { recognizer ->
-                    val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                    check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
-                    val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 16384))
-                    try {
-                        if (permitted()) {
-                            recorder.startRecording()
-                            check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "마이크를 시작할 수 없습니다." }
-                            caption = "듣는 중…"
-                        }
-                        val buffer = ShortArray(1600)
-                        var previousPartial = ""
-                        while (permitted()) {
-                            val count = recorder.read(buffer, 0, buffer.size)
-                            if (conversation && !conversationAllowed) break
-                            check(count > 0) { "마이크 입력이 중단되었습니다 ($count)." }
-                            if (recognizer.acceptWaveForm(buffer, count)) {
-                                submit(JSONObject(recognizer.result).optString("text"), true)
-                                previousPartial = ""
-                            } else {
-                                val partial = JSONObject(recognizer.partialResult).optString("partial")
-                                if (partial != previousPartial) {
-                                    submit(partial, false)
-                                    previousPartial = partial
-                                }
-                            }
-                        }
-                        submit(JSONObject(recognizer.finalResult).optString("text"), true)
-                    } finally {
-                        recorder.release()
+            val terms = if (profile.terms) loadGlossary(this) else null
+            speechEngine(this,korean,profile.modern,terms,::submit).use { recognizer ->
+                val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
+                // Keep reading 100 ms at a time, but absorb occasional slow native decoding steps.
+                val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 64000))
+                try {
+                    if (permitted()) {
+                        recorder.startRecording()
+                        check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "마이크를 시작할 수 없습니다." }
+                        caption = "듣는 중…"
                     }
+                    val buffer = ShortArray(1600)
+                    while (permitted()) {
+                        val count = recorder.read(buffer, 0, buffer.size)
+                        if (conversation && !conversationAllowed) break
+                        check(count > 0) { "마이크 입력이 중단되었습니다 ($count)." }
+                        level?.process(buffer,count)
+                        recognizer.accept(buffer,count)
+                    }
+                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+                    recognizer.finish()
+                } finally {
+                    recorder.release()
                 }
             }
         } catch (e: Exception) {

@@ -1,0 +1,40 @@
+LiDAR	라이다
+SLAM	동시적 위치 추정 및 지도 작성
+IMU	관성 측정 장치
+ROS 2	로스 투
+smart cane	스마트 지팡이
+white cane	흰지팡이
+haptic feedback	햅틱 피드백
+obstacle detection	장애물 감지
+obstacle avoidance	장애물 회피
+sensor fusion	센서 융합
+depth camera	깊이 카메라
+ultrasonic sensor	초음파 센서
+point cloud	포인트 클라우드
+path planning	경로 계획
+motion planning	동작 계획
+autonomous navigation	자율 주행
+assistive technology	보조 공학
+visual impairment	시각 장애
+wheel encoder	휠 인코더
+inertial measurement unit	관성 측정 장치
+field of view	시야각
+false positive	오탐
+false negative	미탐
+latency	지연 시간
+braking distance	제동 거리
+turning radius	회전 반경
+emergency stop	비상 정지
+battery life	배터리 사용 시간
+edge computing	엣지 컴퓨팅
+on-device inference	온디바이스 추론
+speech recognition	음성 인식
+text to speech	음성 합성
+indoor positioning	실내 측위
+time of flight	비행 시간
+object tracking	객체 추적
+collision avoidance	충돌 회피
+ground truth	정답 데이터
+motor torque	모터 토크
+wheel odometry	휠 오도메트리
+Bluetooth Low Energy	저전력 블루투스
