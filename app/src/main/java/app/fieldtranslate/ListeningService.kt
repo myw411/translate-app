@@ -25,11 +25,14 @@ class ListeningService : Service() {
         @Volatile internal var lectureLines: List<LectureLine> = emptyList()
             private set
         @Volatile internal var onCaption: (() -> Unit)? = null
+        @Volatile internal var liveFeed: LiveFeed? = null
+            private set
         fun clearConversation() {
             if (active) return
             question = ""
             answer = ""
             lectureLines = emptyList()
+            liveFeed = null
             caption = "듣기 시작을 누르면 번역이 표시됩니다."
             original = ""
         }
@@ -83,6 +86,7 @@ class ListeningService : Service() {
         storageFailed = false
         active = true
         running.set(true)
+        liveFeed = null
         lectureLines = emptyList()
         original = ""
         caption = "기기 내 음성 모델을 여는 중…"
@@ -104,7 +108,8 @@ class ListeningService : Service() {
     private fun listen(korean: Boolean, session: String) {
         val profile = Profile.selected(this)
         val client = translator(korean)
-        val level = if (profile.boost) SpeechLevel() else null
+        val live = profile == Profile.LIVE && !talk && !korean
+        val timing = if (live) SpeechClock() else null
         val journal = Journal(this)
         val revision = AtomicLong()
         val translation = Executors.newSingleThreadExecutor()
@@ -112,6 +117,10 @@ class ListeningService : Service() {
         val conversation = talk
         val lectureId = if (conversation) "" else java.util.UUID.randomUUID().toString()
         val lectureDay = java.time.LocalDate.now().toString()
+        val feed = if (live) LiveFeed { event ->
+            archive.execute { runCatching { journal.recordDisplay(lectureId,event) } }
+        } else null
+        liveFeed = feed
         var pipeline: LecturePipeline? = null
         fun permitted() = running.get() && (!conversation || conversationAllowed)
         val previewBusy = AtomicBoolean()
@@ -125,7 +134,8 @@ class ListeningService : Service() {
                 runCatching {
                     journal.save(now, session, if (result.isEmpty()) "원문" else "강의", text, result,
                         lecture=LectureStamp(lectureId,lectureDay,profile.ordinal+1,line?.text?.engine.orEmpty(),
-                            line?.delayMs ?: -1,line?.joinDelayMs ?: -1,line?.decision.orEmpty()))
+                            line?.delayMs ?: -1,line?.joinDelayMs ?: -1,line?.decision.orEmpty()),
+                        live=if (live) line else null)
                 }.onFailure { storageFailed = true }
             }
         }
@@ -168,7 +178,7 @@ class ListeningService : Service() {
             check(profile.available(this)) { "모델을 준비하거나 기존 방식을 선택하세요." }
             if (!permitted()) return
             val hybrid = !conversation && !korean && profile.lecture
-            val terms = if (profile.terms) loadGlossary(this) else null
+            val terms = if (profile.terms) loadGlossary(this,live) else null
             if (hybrid) {
                 pipeline = LecturePipeline(loadGlossary(this,true),
                     fast = { Tasks.await(client.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
@@ -178,6 +188,7 @@ class ListeningService : Service() {
                         original = latest.source
                         caption = latest.text.body
                         lectureLines = lines
+                        feed?.append(latest)
                         onCaption?.invoke()
                     },
                     save = { line -> archiveLecture(line.time,line.source,line.text.saved(),line) },
@@ -188,13 +199,14 @@ class ListeningService : Service() {
                     } })
                 Translations.warmLecture(this,profile)
             }
-            val sink: CaptionSink = pipeline?.let { it::accept } ?: ::submit
-            speechEngine(this,korean,profile.modern,terms,sink).use { recognizer ->
+            val sink: CaptionSink = pipeline?.let { p -> { raw, final -> p.acceptTimed(raw,final,timing) } } ?: ::submit
+            speechEngine(this,korean,profile.modern,terms,live,timing,sink).use { recognizer ->
                 val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
                 // Keep reading 100 ms at a time, but absorb occasional slow native decoding steps.
                 val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 64000))
+                val input = SpeechInput(recognizer,live,profile.boost,timing) { feed?.overloaded = true }
                 try {
                     if (permitted()) {
                         recorder.startRecording()
@@ -206,13 +218,11 @@ class ListeningService : Service() {
                         val count = recorder.read(buffer, 0, buffer.size)
                         if (conversation && !conversationAllowed) break
                         check(count > 0) { "마이크 입력이 중단되었습니다 ($count)." }
-                        level?.process(buffer,count)
-                        recognizer.accept(buffer,count)
+                        input.accept(buffer,count)
                     }
                     if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
-                    recognizer.finish()
                 } finally {
-                    recorder.release()
+                    try { recorder.release() } finally { input.close() }
                 }
             }
         } catch (e: Exception) {
@@ -220,6 +230,7 @@ class ListeningService : Service() {
         } finally {
             running.set(false)
             fun closeSession() {
+                feed?.finish()
                 if (profile == Profile.VOX) Translations.clear()
                 client.close()
                 archive.execute {

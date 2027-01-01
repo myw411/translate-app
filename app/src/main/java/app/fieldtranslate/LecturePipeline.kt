@@ -8,7 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class LectureLine(val id: Long, val time: Long, val source: String,
     val text: CaptionChoice, val stage: String, val complete: Boolean,
-    val delayMs: Long = 0, val joinDelayMs: Long = 0, val decision: String = "")
+    val delayMs: Long = 0, val joinDelayMs: Long = 0, val decision: String = "",
+    val asrMs: Long = -1, val queueMs: Long = -1, val readyAt: Long = 0)
 
 internal class CaptionWindow {
     var lines = emptyList<LectureLine>()
@@ -45,7 +46,7 @@ internal class LecturePipeline(
     private val previewBusy = AtomicBoolean()
     private val reviewing = AtomicBoolean()
     private val policy = LectureText(terms, if (profile == Profile.VOX) "VoxNexus" else "OPUS")
-    private val adaptive = if (profile == Profile.ADAPTIVE)
+    private val adaptive = if (profile.adaptive)
         AdaptiveReview(lane,policy,fast,review,budgetMs) else null
     private val window = CaptionWindow()
     private var next = 1L
@@ -56,6 +57,8 @@ internal class LecturePipeline(
     private var fragment = ""
     private var sentence = ""
     private var finalTick = 0L
+    private var asrDelay = -1L
+    private var queueDelay = -1L
     private var fragmentSince = 0L
     private var note = ""
     private var flushTimer: ScheduledFuture<*>? = null
@@ -66,46 +69,63 @@ internal class LecturePipeline(
     private var lastPreview = 0L
 
     fun accept(raw: String, final: Boolean) {
+        acceptTimed(raw,final,null)
+    }
+
+    fun acceptTimed(raw: String, final: Boolean, timing: SpeechClock?) {
         if (raw.isBlank()) return
         val now = System.currentTimeMillis()
         val tick = System.nanoTime()/1_000_000
+        val recognition = timing?.asrMs ?: -1L
+        val backlog = timing?.queueMs ?: -1L
+        // A completed recognition may contain several independent sentences.
+        // Never publish a prefix of a changing hypothesis.
+        val units = if (final && profile == Profile.LIVE) sentences(raw) else listOf(raw)
         if (!final) {
             if (tick-lastPreview < 480 || !previewBusy.compareAndSet(false,true)) return
             lastPreview = tick
         }
         lane.execute {
             try {
-                val joinLimit = if (profile == Profile.ADAPTIVE) minOf(950L,joinMs) else 5000L
-                if (final && profile.contextJoin && fragment.isNotEmpty() &&
-                    (!EnglishContext.joins(sentence,raw) || tick - fragmentSince >= joinLimit)) flush()
-                if (start == 0L) start = now
-                val joined = if (fragment.isBlank()) raw else "$fragment $raw"
-                if (!final) {
-                    previous = raw
-                    if (profile != Profile.ADAPTIVE && fragment.isNotEmpty() && tick - fragmentSince < 5000 &&
-                        (!profile.contextJoin || EnglishContext.joins(sentence,raw))) deferFlush()
-                    preview(joined)
-                } else {
-                    val warning = LectureFacts.recognitionNote(raw,previous)
-                    previous = ""
-                    note = listOf(note,warning).filter(String::isNotEmpty).distinct().joinToString(" · ")
-                    if (fragment.isEmpty()) fragmentSince = tick
-                    finalTick = tick
-                    sentence = if (profile.contextJoin && fragment.isNotEmpty())
-                        EnglishContext.combine(sentence,raw) else joined
-                    fragment = joined
-                    val hold = if (profile == Profile.ADAPTIVE)
-                        EnglishContext.holdBriefly(sentence) && tick-fragmentSince < joinLimit
-                    else (canJoin(joined) || profile.contextJoin && EnglishContext.hold(sentence)) &&
-                        tick-fragmentSince < (if (profile.contextJoin) 5000 else 6500)
-                    if (hold) {
-                        deferFlush()
-                        preview(joined)
-                    } else flush()
+                for (unit in units) {
+                    process(unit,final,now,tick,recognition,backlog)
                 }
             } finally {
                 if (!final) previewBusy.set(false)
             }
+        }
+    }
+
+    private fun process(raw: String, final: Boolean, now: Long, tick: Long, recognition: Long, backlog: Long) {
+        val joinLimit = if (profile.adaptive) minOf(950L,joinMs) else 5000L
+        if (final && profile.contextJoin && fragment.isNotEmpty() &&
+            (!EnglishContext.joins(sentence,raw) || tick - fragmentSince >= joinLimit)) flush()
+        if (start == 0L) start = now
+        val joined = if (fragment.isBlank()) raw else "$fragment $raw"
+        if (!final) {
+            previous = raw
+            if (!profile.adaptive && fragment.isNotEmpty() && tick - fragmentSince < 5000 &&
+                (!profile.contextJoin || EnglishContext.joins(sentence,raw))) deferFlush()
+            preview(joined)
+        } else {
+            val warning = LectureFacts.recognitionNote(raw,previous)
+            previous = ""
+            note = listOf(note,warning).filter(String::isNotEmpty).distinct().joinToString(" · ")
+            if (fragment.isEmpty()) fragmentSince = tick
+            finalTick = tick
+            asrDelay = recognition
+            queueDelay = maxOf(queueDelay,backlog)
+            sentence = if (profile.contextJoin && fragment.isNotEmpty())
+                EnglishContext.combine(sentence,raw) else joined
+            fragment = joined
+            val hold = if (profile.adaptive)
+                EnglishContext.holdBriefly(sentence) && tick-fragmentSince < joinLimit
+            else (canJoin(joined) || profile.contextJoin && EnglishContext.hold(sentence)) &&
+                tick-fragmentSince < (if (profile.contextJoin) 5000 else 6500)
+            if (hold) {
+                deferFlush()
+                preview(joined)
+            } else flush()
         }
     }
 
@@ -114,7 +134,7 @@ internal class LecturePipeline(
 
     private fun deferFlush() {
         flushTimer?.cancel(false)
-        val wait = if (profile == Profile.ADAPTIVE) {
+        val wait = if (profile.adaptive) {
             (fragmentSince + minOf(950L,joinMs) - System.nanoTime()/1_000_000).coerceAtLeast(0)
         } else if (!profile.contextJoin) joinMs else {
             val remaining = fragmentSince + 5000 - System.nanoTime()/1_000_000
@@ -135,13 +155,15 @@ internal class LecturePipeline(
         while (true) {
             val (saved,finalized) = settled.remove(nextSave) ?: break
             val ready = if (profile.stable) {
-                val delayed = saved.copy(delayMs=System.nanoTime()/1_000_000 - finalized)
+                val tick = monotonicMs()
+                val delayed = saved.copy(delayMs=tick - finalized, readyAt=tick)
+                if (profile == Profile.LIVE) save(delayed)
                 window.put(delayed)
                 display(window.lines)
                 delayed
             } else saved
             nextSave++
-            save(ready)
+            if (profile != Profile.LIVE) save(ready)
         }
     }
 
@@ -169,6 +191,9 @@ internal class LecturePipeline(
         val raw = fragment
         val prepared = sentence
         val ended = finalTick
+        val recognition = asrDelay
+        val backlog = queueDelay
+        queueDelay = -1
         val wait = System.nanoTime()/1_000_000 - ended
         val time = start
         val id = next++
@@ -185,7 +210,7 @@ internal class LecturePipeline(
         }
         fun publish(choice: CaptionChoice, stage: String, complete: Boolean, decision: String = "") =
             show(LectureLine(id,time,raw,choice,if (profile.stable) "확정 · " + choice.engine else stage,
-                complete,System.nanoTime()/1_000_000-ended,wait,decision),ended)
+                complete,System.nanoTime()/1_000_000-ended,wait,decision,recognition,backlog),ended)
         if (adaptive != null) {
             adaptive.start(input,warning) { chosen,decision ->
                 publish(chosen,"확정",true,decision)

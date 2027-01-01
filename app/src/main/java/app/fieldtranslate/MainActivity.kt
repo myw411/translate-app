@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var source: TextView
     private lateinit var caption: TextView
     private lateinit var previousCaption: TextView
+    private var liveReader: LiveReader? = null
     private lateinit var captionStage: TextView
     private lateinit var captionWarning: TextView
     private lateinit var captionTerms: TextView
@@ -152,6 +153,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun switchPage(name: String) {
+        liveReader?.hide()
+        liveReader = null
         refreshInput = null
         if (::titleField.isInitialized && titleField.isAttachedToWindow) session = titleField.text.toString().trim()
         if (page == "voice" && name != "voice") endConversation()
@@ -214,6 +217,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun renderCaptions() {
+        liveReader?.let { it.render(); return }
         val lines = ListeningService.lectureLines
         if (visibleLines === lines && lines.isNotEmpty()) return
         visibleLines = lines
@@ -269,24 +273,29 @@ class MainActivity : ComponentActivity() {
                 else { korean = !korean; voicePage() }
             }
             sessionField(body)
-            val lines = scroller(body)
-            lines.gravity = Gravity.BOTTOM
-            previousCaption = label(lines,"",15,false,Ink.soft).apply {
-                background = box(Ink.pale)
-                setPadding(dp(10),dp(8),dp(10),dp(8))
+            if (selected == Profile.LIVE && !talk && !korean) {
+                liveReader = LiveReader(u,body)
+                renderCaptions()
+            } else {
+                val lines = scroller(body)
+                lines.gravity = Gravity.BOTTOM
+                previousCaption = label(lines,"",15,false,Ink.soft).apply {
+                    background = box(Ink.pale)
+                    setPadding(dp(10),dp(8),dp(10),dp(8))
+                }
+                source = label(lines,ListeningService.original,16,false,Ink.soft)
+                gap(lines,6)
+                rule(lines)
+                gap(lines,10)
+                captionStage = label(lines,"",13,true,Ink.blue)
+                captionWarning = label(lines,"",14,true,Ink.red)
+                caption = label(lines,ListeningService.caption,20,true)
+                fit(caption)
+                captionTerms = label(lines,"",14,false,Ink.blue)
+                visibleLines = null
+                renderCaptions()
+                gap(lines,12)
             }
-            source = label(lines,ListeningService.original,16,false,Ink.soft)
-            gap(lines,6)
-            rule(lines)
-            gap(lines,10)
-            captionStage = label(lines,"",13,true,Ink.blue)
-            captionWarning = label(lines,"",14,true,Ink.red)
-            caption = label(lines,ListeningService.caption,20,true)
-            fit(caption)
-            captionTerms = label(lines,"",14,false,Ink.blue)
-            visibleLines = null
-            renderCaptions()
-            gap(lines,12)
             label(body,if (talk) "화면을 떠나면 중지 · 확인한 문답만 저장"
                 else "강의는 다른 화면에서도 계속 듣고 자동 저장합니다",13,false,Ink.soft)
             toggle = button(body,if (ListeningService.active) "듣기 중지" else "듣기 시작",true,Icon.MIC) {
@@ -520,6 +529,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        liveReader?.hide()
         ListeningService.conversationAllowed = false
         if (page == "camera") camera.suspendLive()
         super.onPause()

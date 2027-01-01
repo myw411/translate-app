@@ -3,6 +3,7 @@ package app.fieldtranslate
 import android.content.Context
 import ai.moonshine.voice.JNI
 import ai.moonshine.voice.Transcriber
+import ai.moonshine.voice.TranscriberOption
 import ai.moonshine.voice.TranscriptEvent
 import com.k2fsa.sherpa.onnx.*
 import org.json.JSONObject
@@ -19,6 +20,7 @@ internal interface FieldSpeech : Closeable {
 }
 
 internal fun speechEngine(context: Context, korean: Boolean, modern: Boolean, terms: Glossary?,
+                          live: Boolean = false, timing: SpeechClock? = null,
                           sink: CaptionSink): FieldSpeech {
     var previous = ""
     val emit: CaptionSink = { raw, final ->
@@ -29,7 +31,7 @@ internal fun speechEngine(context: Context, korean: Boolean, modern: Boolean, te
     if (!modern) return VoskSpeech(prepareSpeechModel(context,korean),emit)
     val root = offlineDir(context)
     return if (korean) KoreanSpeech(File(root,"zipformer"),emit)
-        else EnglishSpeech(File(root,"moon"),terms,emit)
+        else EnglishSpeech(File(root,"moon"),terms,live,timing,emit)
 }
 
 private class VoskSpeech(path: File,val emit: CaptionSink) : FieldSpeech {
@@ -46,8 +48,9 @@ private class VoskSpeech(path: File,val emit: CaptionSink) : FieldSpeech {
 
 private fun ShortArray.floats(count: Int) = FloatArray(count) { this[it]/32768f }
 
-private class EnglishSpeech(root: File,terms: Glossary?,emit: CaptionSink) : FieldSpeech {
-    private val engine = Transcriber()
+private class EnglishSpeech(root: File,terms: Glossary?,live: Boolean,timing: SpeechClock?,emit: CaptionSink) : FieldSpeech {
+    private val engine = if (live) Transcriber(listOf(TranscriberOption("vad_max_segment_duration","6")))
+        else Transcriber()
     init {
         try {
             engine.loadFromFiles(root.path, JNI.MOONSHINE_MODEL_ARCH_SMALL_STREAMING)
@@ -56,7 +59,10 @@ private class EnglishSpeech(root: File,terms: Glossary?,emit: CaptionSink) : Fie
             engine.addListener { event ->
                 when (event) {
                     is TranscriptEvent.LineTextChanged -> if (!event.line.isComplete) emit(event.line.text,false)
-                    is TranscriptEvent.LineCompleted -> emit(event.line.text,true)
+                    is TranscriptEvent.LineCompleted -> {
+                        timing?.end(event.line.startTime,event.line.duration)
+                        emit(event.line.text,true)
+                    }
                     is TranscriptEvent.Error -> throw IllegalStateException("영어 음성 처리 실패",event.cause)
                 }
             }

@@ -43,7 +43,7 @@ internal fun prepareSpeechModel(context: Context, korean: Boolean): File {
 }
 
 internal class Journal(context: Context, dbName: String = "field.db") :
-    SQLiteOpenHelper(context.applicationContext, dbName, null, 7) {
+    SQLiteOpenHelper(context.applicationContext, dbName, null, 8) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -59,6 +59,7 @@ internal class Journal(context: Context, dbName: String = "field.db") :
         addInputs(db)
         addLectures(db)
         addDecision(db)
+        addDisplay(db)
     }
 
     private fun createIndex(db: SQLiteDatabase) {
@@ -86,6 +87,21 @@ internal class Journal(context: Context, dbName: String = "field.db") :
         if (oldVersion < 5) addInputs(db)
         if (oldVersion < 6) addLectures(db)
         if (oldVersion < 7) addDecision(db)
+        if (oldVersion < 8) addDisplay(db)
+    }
+
+    private fun addDisplay(db: SQLiteDatabase) {
+        for (key in listOf("live_line","asr_ms","queue_ms"))
+            db.execSQL("ALTER TABLE entries ADD COLUMN $key INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("ALTER TABLE entries ADD COLUMN display_ms TEXT NOT NULL DEFAULT ''")
+        db.execSQL("CREATE INDEX IF NOT EXISTS live_line_idx ON entries(lecture_id,live_line) WHERE live_line>0")
+    }
+
+    fun recordDisplay(lecture: String, event: DisplayEvent) {
+        // Relative offsets only. Never change user text, timestamps or deletion state.
+        writableDatabase.execSQL("""UPDATE entries SET display_ms=display_ms||?
+            WHERE lecture_id=? AND live_line>0 AND live_line=? AND removed=''""",
+            arrayOf(event.encoded(),lecture,event.line))
     }
 
     private fun addDecision(db: SQLiteDatabase) {
@@ -176,7 +192,8 @@ internal class Journal(context: Context, dbName: String = "field.db") :
 
     fun save(time: Long, session: String, source: String, original: String, translation: String,
              tags: Tags = Tags(), photo: ByteArray? = null, subtitle: String = "",
-             inputIds: Set<Long> = emptySet(), lecture: LectureStamp? = null): Long = write { db ->
+             inputIds: Set<Long> = emptySet(), lecture: LectureStamp? = null,
+             live: LectureLine? = null): Long = write { db ->
         val local = java.time.Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
         // The selected drafts and the new record change in the same transaction.
         deleteInputs(db,inputIds)
@@ -202,6 +219,11 @@ internal class Journal(context: Context, dbName: String = "field.db") :
                 put("delay_ms",it.delayMs)
                 put("join_ms",it.joinMs)
                 put("decision",it.decision)
+            }
+            live?.let {
+                put("live_line",it.id)
+                put("asr_ms",it.asrMs)
+                put("queue_ms",it.queueMs)
             }
         })
     }

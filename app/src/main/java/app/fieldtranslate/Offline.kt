@@ -28,13 +28,15 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     STABLE("강의 · 고정 자막",true,false,true,true),
     CONTEXT("강의 · 고정 자막 + 구절 연결",true,false,true,true),
     VOX("강의 · 구절 연결 + VoxNexus INT4",true,false,true,true),
-    ADAPTIVE("강의 · 긴 문장 검토 + 구간별 수치 확인",true,false,true,true);
+    ADAPTIVE("강의 · 긴 문장 검토 + 구간별 수치 확인",true,false,true,true),
+    LIVE("강의 · 실시간 자막 + 멈춰 읽기",true,false,true,true);
 
     val lecture get() = this == LECTURE || stable
     val stable get() = this == STABLE || contextJoin
-    val contextJoin get() = this == CONTEXT || this == VOX || this == ADAPTIVE
+    val contextJoin get() = this == CONTEXT || this == VOX || adaptive
+    val adaptive get() = this == ADAPTIVE || this == LIVE
     val reviewMs get() = when (this) {
-        ADAPTIVE -> 1800L
+        ADAPTIVE, LIVE -> 1800L
         STABLE, CONTEXT -> 400L
         else -> 3600L
     }
