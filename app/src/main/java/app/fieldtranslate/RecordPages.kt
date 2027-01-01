@@ -555,7 +555,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
                 card.mapIndexed { i,e ->
                     val stamp = requireNotNull(e.lecture)
                     val timing = if (stamp.delayMs < 0) "" else " · ${stamp.engine} · ${stamp.delayMs} ms"
-                    listOf("${i+1}  ·  ${e.time.takeLast(5)}$timing",e.subtitle,e.result,e.original,
+                    listOf("${i+1}  ·  ${e.time.takeLast(5)}$timing",decisionLabel(stamp.decision),e.subtitle,e.result,e.original,
                         e.tags.labels,e.tags.note).filter(String::isNotBlank).joinToString("\n")
                 })
         }

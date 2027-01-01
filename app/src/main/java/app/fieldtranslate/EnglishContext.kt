@@ -9,6 +9,13 @@ internal object EnglishContext {
     private val unit = Regex("""(?i)^(?:%|(?:percent|degrees?|years?|hours?|milliseconds?|seconds?|centimeters?|meters?|kilograms?|dollars?|cm|ms|kg|mm|hz)\b)""")
     private val boundary = Regex("""(?i)^(?:yes|no|okay|thanks|thank you|well|why|what|how|where|when|[A-Z]+:)\b""")
     private fun stem(s: String) = s.trimEnd().removeSuffix(".").trimEnd()
+    private val filler = Regex("""(?i)\b(?:uh+|um+|ah+|erm+|you know|okay|yeah|sure|well|right|totally)\b""")
+    fun holdBriefly(s: String): Boolean {
+        val text = s.trimEnd()
+        if (text.length >= 210 || text.endsWith('?') || text.endsWith('!')) return false
+        if (text.isEmpty() || text.replace(filler,"").all { it.isWhitespace() || it in ",." }) return false
+        return !text.endsWith('.') || text.endsWith("...") || hold(text)
+    }
     fun hold(s: String): Boolean {
         if (s.length >= 210 || !s.endsWith('.') || s.endsWith("...")) return false
         val left = stem(s)

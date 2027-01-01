@@ -15,7 +15,7 @@ internal data class Tags(
 }
 
 internal data class LectureStamp(val id: String, val day: String, val profile: Int,
-    val engine: String = "", val delayMs: Long = -1, val joinMs: Long = -1)
+    val engine: String = "", val delayMs: Long = -1, val joinMs: Long = -1, val decision: String = "")
 
 internal data class Entry(
     val id: Long,

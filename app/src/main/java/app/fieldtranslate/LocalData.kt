@@ -43,7 +43,7 @@ internal fun prepareSpeechModel(context: Context, korean: Boolean): File {
 }
 
 internal class Journal(context: Context, dbName: String = "field.db") :
-    SQLiteOpenHelper(context.applicationContext, dbName, null, 6) {
+    SQLiteOpenHelper(context.applicationContext, dbName, null, 7) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -58,6 +58,7 @@ internal class Journal(context: Context, dbName: String = "field.db") :
         addEditing(db)
         addInputs(db)
         addLectures(db)
+        addDecision(db)
     }
 
     private fun createIndex(db: SQLiteDatabase) {
@@ -84,6 +85,11 @@ internal class Journal(context: Context, dbName: String = "field.db") :
         if (oldVersion < 4) addEditing(db)
         if (oldVersion < 5) addInputs(db)
         if (oldVersion < 6) addLectures(db)
+        if (oldVersion < 7) addDecision(db)
+    }
+
+    private fun addDecision(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE entries ADD COLUMN decision TEXT NOT NULL DEFAULT ''")
     }
 
     private fun addLectures(db: SQLiteDatabase) {
@@ -195,6 +201,7 @@ internal class Journal(context: Context, dbName: String = "field.db") :
                 put("engine",it.engine)
                 put("delay_ms",it.delayMs)
                 put("join_ms",it.joinMs)
+                put("decision",it.decision)
             }
         })
     }
@@ -240,7 +247,7 @@ internal class Journal(context: Context, dbName: String = "field.db") :
 
     fun read(day: LocalDate): List<Entry> {
         val sql = """SELECT id,day||' '||clock,session,source,original,translation,company,note,ir,vica,
-            photo IS NOT NULL,subtitle,modified,created,lecture_id,lecture_day,profile,engine,delay_ms,join_ms
+            photo IS NOT NULL,subtitle,modified,created,lecture_id,lecture_day,profile,engine,delay_ms,join_ms,decision
             FROM entries WHERE ((day=? AND lecture_day='') OR lecture_day=?) AND removed='' ORDER BY day,clock,id"""
         return readableDatabase.rawQuery(sql, arrayOf(day.toString(),day.toString())).use { c ->
             buildList {
@@ -249,7 +256,7 @@ internal class Journal(context: Context, dbName: String = "field.db") :
                     add(Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
                         c.getString(4).orEmpty(), c.getString(5).orEmpty(), tags, c.getInt(10) == 1, c.getString(11), c.getString(12), c.getString(13),
                         if (c.getString(14).isEmpty()) null else LectureStamp(c.getString(14),c.getString(15),
-                            c.getInt(16),c.getString(17),c.getLong(18),c.getLong(19))))
+                            c.getInt(16),c.getString(17),c.getLong(18),c.getLong(19),c.getString(20))))
                 }
             }
         }

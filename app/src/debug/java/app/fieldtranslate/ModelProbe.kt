@@ -27,7 +27,7 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
-            if (group == "lecture" || group == "trials" || group == "vox") {
+            if (group == "lecture" || group == "trials" || group == "vox" || group == "adaptive") {
                 if (group == "trials") trialRecords()
                 compareLecture()
                 finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
@@ -192,10 +192,20 @@ class ModelProbe : Instrumentation() {
             "The company expects to begin series production in 2028.",
             "The depth cameras detect nearby objects, while the ultrasonic sensors measure the distance.",
             "An emergency stop does not require a network connection."
-        )
+        ) + if (group == "adaptive") listOf(
+            "We tested the robot for 14 years. In the mid-2000s, the company opened a second laboratory to test sensors.",
+            "The sensor sends a warning in 25 milliseconds, and the battery lasts for eight hours when the screen is off.",
+            "If the network goes down during the demonstration, the device keeps processing data locally and sends the results after the connection returns.",
+            "The next model will not require a network connection because the software can process speech and translate short messages on the device.",
+            "The depth camera still works in a dark room. The motor stops when it detects an obstacle within 15 centimeters.",
+            "Before the demonstration, the engineers measured the braking distance with a heavy load and compared the results with the previous design.",
+            "The battery lasts for eight hours. The warning appears in 20 milliseconds. The sensor does not send the measurements to the cloud.",
+            "The company started building small robots in 2014 and now provides indoor navigation software to more than a dozen international partners."
+        ) else emptyList()
         val terms = loadGlossary(targetContext,true)
         translator(false).use { ml ->
             val profiles = when (group) {
+                "adaptive" -> listOf(Profile.CONTEXT, Profile.ADAPTIVE)
                 "trials" -> listOf(Profile.LECTURE,Profile.STABLE,Profile.CONTEXT,Profile.VOX)
                 "vox" -> listOf(Profile.VOX)
                 else -> listOf(Profile.LIGHT,Profile.FIELD,Profile.LECTURE)
@@ -245,7 +255,7 @@ class ModelProbe : Instrumentation() {
                     },
                     save = { line ->
                         val i = line.id.toInt()-1
-                        row("lecture",profile.name,i,first[i],now()-starts[i],line.text.engine,line.text.saved(),preview[i])
+                        row("lecture",profile.name,i,first[i],now()-starts[i],line.text.engine,line.text.saved(),preview[i],line.decision)
                         wait.release()
                     },budgetMs=profile.reviewMs,profile=profile)
                 try {

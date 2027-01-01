@@ -125,7 +125,7 @@ class ListeningService : Service() {
                 runCatching {
                     journal.save(now, session, if (result.isEmpty()) "원문" else "강의", text, result,
                         lecture=LectureStamp(lectureId,lectureDay,profile.ordinal+1,line?.text?.engine.orEmpty(),
-                            line?.delayMs ?: -1,line?.joinDelayMs ?: -1))
+                            line?.delayMs ?: -1,line?.joinDelayMs ?: -1,line?.decision.orEmpty()))
                 }.onFailure { storageFailed = true }
             }
         }

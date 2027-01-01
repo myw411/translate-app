@@ -27,12 +27,17 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     LECTURE("강의 · 빠른 자막 + 문장 검토",true,false,true,true),
     STABLE("강의 · 고정 자막",true,false,true,true),
     CONTEXT("강의 · 고정 자막 + 구절 연결",true,false,true,true),
-    VOX("강의 · 구절 연결 + VoxNexus INT4",true,false,true,true);
+    VOX("강의 · 구절 연결 + VoxNexus INT4",true,false,true,true),
+    ADAPTIVE("강의 · 긴 문장 검토 + 구간별 수치 확인",true,false,true,true);
 
     val lecture get() = this == LECTURE || stable
     val stable get() = this == STABLE || contextJoin
-    val contextJoin get() = this == CONTEXT || this == VOX
-    val reviewMs get() = if (stable && this != VOX) 400L else 3600L
+    val contextJoin get() = this == CONTEXT || this == VOX || this == ADAPTIVE
+    val reviewMs get() = when (this) {
+        ADAPTIVE -> 1800L
+        STABLE, CONTEXT -> 400L
+        else -> 3600L
+    }
 
     fun available(context: Context): Boolean {
         val root = offlineDir(context)
