@@ -35,6 +35,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var banner: Button
     private lateinit var source: TextView
     private lateinit var caption: TextView
+    private lateinit var previousCaption: TextView
+    private lateinit var captionStage: TextView
+    private lateinit var captionWarning: TextView
+    private lateinit var captionTerms: TextView
+    private var visibleLines: List<LectureLine>? = null
     private lateinit var toggle: Button
     private lateinit var titleField: EditText
     private lateinit var records: RecordPages
@@ -198,14 +203,38 @@ class MainActivity : ComponentActivity() {
                     else -> "듣기 시작"
                 }
                 if (toggle.text.toString() != buttonText) toggle.text = buttonText
-                if (source.text.toString() != ListeningService.original) source.text = ListeningService.original
-                if (caption.text.toString() != ListeningService.caption) caption.text = ListeningService.caption
+                renderCaptions()
             }
             if (Translations.fallback) status.setText(R.string.opus_fallback)
             if (ListeningService.storageFailed && ready) status.text = "저장 공간 확인 필요 · 강의 기록 실패"
             if (lastActive && !active && ready && !ListeningService.storageFailed) status.text = getString(R.string.ready)
             lastActive = active
             if (!isDestroyed) handler.postDelayed(this,if (active || requestMic) 240 else 650)
+        }
+    }
+
+    private fun renderCaptions() {
+        val lines = ListeningService.lectureLines
+        if (visibleLines === lines && lines.isNotEmpty()) return
+        visibleLines = lines
+        val current = lines.lastOrNull()
+        val prior = lines.dropLast(1).lastOrNull()
+        fun set(view: TextView, value: String) {
+            if (view.text.toString() != value) view.text = value
+            view.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
+        }
+        set(previousCaption,if (prior == null) "" else
+            listOf("앞 문장 · " + prior.stage,prior.text.warning,
+                if (prior.text.warning.isBlank()) "" else prior.source,prior.text.body,prior.text.hints)
+                .filter { it.isNotBlank() }.joinToString("\n"))
+        set(source,current?.source ?: ListeningService.original)
+        set(captionStage,current?.stage.orEmpty())
+        set(captionWarning,current?.text?.warning.orEmpty())
+        set(caption,current?.text?.body ?: ListeningService.caption)
+        set(captionTerms,current?.text?.hints.orEmpty())
+        if (current != null) {
+            val scroll = caption.parent.parent as ScrollView
+            scroll.post { if (!scroll.isPressed) scroll.fullScroll(View.FOCUS_DOWN) }
         }
     }
 
@@ -220,7 +249,9 @@ class MainActivity : ComponentActivity() {
             val header = row(body)
             heading(header,"통역").layoutParams = weight()
             button(header,"모델 선택",compact=true) { chooseProfile() }
-            label(body,Profile.selected(ctx).title,13,false,Ink.soft)
+            val selected = Profile.selected(ctx)
+            label(body,if (selected == Profile.LECTURE && talk) "대화 · 빠른 번역과 용어집"
+                else selected.title,13,false,Ink.soft)
             val modes = row(body)
             fun select(t: Boolean) {
                 if (ListeningService.active || requestMic) { toast("듣기를 중지한 뒤 전환하세요."); return }
@@ -240,12 +271,21 @@ class MainActivity : ComponentActivity() {
             sessionField(body)
             val lines = scroller(body)
             lines.gravity = Gravity.BOTTOM
+            previousCaption = label(lines,"",15,false,Ink.soft).apply {
+                background = box(Ink.pale)
+                setPadding(dp(10),dp(8),dp(10),dp(8))
+            }
             source = label(lines,ListeningService.original,16,false,Ink.soft)
             gap(lines,6)
             rule(lines)
             gap(lines,10)
+            captionStage = label(lines,"",13,true,Ink.blue)
+            captionWarning = label(lines,"",14,true,Ink.red)
             caption = label(lines,ListeningService.caption,20,true)
             fit(caption)
+            captionTerms = label(lines,"",14,false,Ink.blue)
+            visibleLines = null
+            renderCaptions()
             gap(lines,12)
             label(body,if (talk) "화면을 떠나면 중지 · 확인한 문답만 저장"
                 else "강의는 다른 화면에서도 계속 듣고 자동 저장합니다",13,false,Ink.soft)
@@ -269,7 +309,8 @@ class MainActivity : ComponentActivity() {
         if (ListeningService.active || requestMic || inputs.pending > 0)
             return u.toast("듣기나 번역이 끝난 뒤 선택하세요.")
         val current = Profile.selected(this)
-        val labels = Profile.entries.map { it.title + if (it.available(this)) "" else " · 준비 필요" }
+        val labels = Profile.entries.map { (it.ordinal + 1).toString() + ". " + it.title +
+            if (it.available(this)) "" else " · 준비 필요" }
         android.app.AlertDialog.Builder(this)
             .setTitle("영어 Moonshine · 한국어 Zipformer")
             .setSingleChoiceItems(labels.toTypedArray(),current.ordinal) { dialog, index ->
@@ -464,6 +505,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ListeningService.onCaption = { handler.post { if (page == "voice" && !isDestroyed) renderCaptions() } }
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
@@ -484,6 +526,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        ListeningService.onCaption = null
         endConversation()
         handler.removeCallbacks(tick)
         if (page == "camera") camera.stop()

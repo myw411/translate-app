@@ -9,10 +9,11 @@ import java.util.concurrent.Executors
 
 internal fun offlineDir(context: Context) = File(context.filesDir,"offline-v1")
 
-internal fun loadGlossary(context: Context): Glossary {
+internal fun loadGlossary(context: Context, lecture: Boolean = false): Glossary {
     val common = context.assets.open("technical.tsv").bufferedReader().use { it.readLines() }
     val personal = File(offlineDir(context),"custom/terms.tsv")
-    return Glossary(common + if (personal.isFile) personal.readLines() else emptyList())
+    val extra = if (lecture) context.assets.open("lecture.tsv").bufferedReader().use { it.readLines() } else emptyList()
+    return Glossary(common + extra + if (personal.isFile) personal.readLines() else emptyList())
 }
 
 internal enum class Profile(val title: String,val modern: Boolean,val opus: Boolean,val boost: Boolean,val terms: Boolean) {
@@ -22,7 +23,8 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     TEXT("Vosk + OPUS",false,true,false,false),
     BOTH("새 음성인식 + OPUS",true,true,false,false),
     FIELD("새 음성인식 + OPUS · 소리 보정과 용어집",true,true,true,true),
-    LIGHT("새 음성인식 + ML Kit · 소리 보정과 용어집",true,false,true,true);
+    LIGHT("새 음성인식 + ML Kit · 소리 보정과 용어집",true,false,true,true),
+    LECTURE("강의 · 빠른 자막 + 문장 검토",true,false,true,true);
 
     fun available(context: Context): Boolean {
         val root = offlineDir(context)
@@ -33,7 +35,7 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
             listOf("encoder_model_quantized.onnx","decoder_model_merged_quantized.onnx","tokenizer.json").map { dir+it }
         } + "en/tokenizer_target.json"
         return (!modern || speech.all { File(root,it).length()>0 }) &&
-            (!opus || translation.all { File(root,it).length()>0 })
+            (!(opus || this == LECTURE) || translation.all { File(root,it).length()>0 })
     }
     companion object {
         fun selected(context: Context): Profile {
@@ -43,13 +45,41 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     }
 }
 
-/** One queue and one resident direction, shared by live captions, photo and typed input. */
+/** One resident OPUS direction. The lecture preview uses its own ML Kit client. */
 internal object Translations {
     private val worker = Executors.newSingleThreadExecutor()
     private var loaded: Opus? = null
     private var loadedKorean = false
     @Volatile var fallback = false
     private var dictionary: Glossary? = null
+    private fun engine(context: Context, korean: Boolean): Opus {
+        if (loaded != null && korean != loadedKorean) {
+            loaded?.close()
+            loaded = null
+        }
+        return loaded ?: Opus(File(offlineDir(context),if (korean) "ko" else "en"),korean)
+            .also { loaded = it; loadedKorean = korean }
+    }
+
+    fun warmLecture(context: Context) {
+        val app = context.applicationContext
+        worker.execute { runCatching { engine(app,false) } }
+    }
+
+    // Never queue the fast caption behind a decoder request.
+    fun review(context: Context, text: String, expired: () -> Boolean, done: (String?) -> Unit) {
+        val app = context.applicationContext
+        worker.execute {
+            val result = try {
+                check(!expired())
+                val opus = engine(app,false)
+                translationUnits(text,true).joinToString("\n") {
+                    opus.translate(it,expired).also { answer -> check("<unk>" !in answer) }
+                }.takeIf { it.isNotBlank() }
+            } catch (_: Exception) { null }
+            done(result)
+        }
+    }
     fun clear() {
         worker.execute {
             loaded?.close()
@@ -66,12 +96,7 @@ internal object Translations {
             val exact = terms?.exact(value,korean)
             if (exact != null) return@call exact
             val result = if (!profile.opus) Tasks.await(ml.translate(value)) else try {
-                if (loaded != null && korean != loadedKorean) {
-                    loaded?.close()
-                    loaded = null
-                }
-                val engine = loaded ?: Opus(File(offlineDir(app),if (korean) "ko" else "en"),korean)
-                    .also { loaded = it; loadedKorean = korean }
+                val engine = engine(app,korean)
                 translationUnits(value,true).joinToString("\n") {
                     engine.translate(it).also { answer -> check("<unk>" !in answer) }
                 }

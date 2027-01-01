@@ -22,10 +22,14 @@ class ListeningService : Service() {
         @Volatile var visit = ""
         @Volatile var koreanInput = false
         @Volatile var turn = 0L
+        @Volatile internal var lectureLines: List<LectureLine> = emptyList()
+            private set
+        @Volatile internal var onCaption: (() -> Unit)? = null
         fun clearConversation() {
             if (active) return
             question = ""
             answer = ""
+            lectureLines = emptyList()
             caption = "듣기 시작을 누르면 번역이 표시됩니다."
             original = ""
         }
@@ -79,6 +83,7 @@ class ListeningService : Service() {
         storageFailed = false
         active = true
         running.set(true)
+        lectureLines = emptyList()
         original = ""
         caption = "기기 내 음성 모델을 여는 중…"
         val korean = intent.getBooleanExtra("korean", false)
@@ -105,6 +110,7 @@ class ListeningService : Service() {
         val translation = Executors.newSingleThreadExecutor()
         val archive = Executors.newSingleThreadExecutor()
         val conversation = talk
+        var pipeline: LecturePipeline? = null
         fun permitted() = running.get() && (!conversation || conversationAllowed)
         val previewBusy = AtomicBoolean()
         var failure: String? = null
@@ -157,8 +163,24 @@ class ListeningService : Service() {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             check(profile.available(this)) { "모델을 준비하거나 기존 방식을 선택하세요." }
             if (!permitted()) return
+            val hybrid = !conversation && !korean && profile == Profile.LECTURE
             val terms = if (profile.terms) loadGlossary(this) else null
-            speechEngine(this,korean,profile.modern,terms,::submit).use { recognizer ->
+            if (hybrid) {
+                pipeline = LecturePipeline(loadGlossary(this,true),
+                    fast = { Tasks.await(client.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
+                    review = { input, expired, done -> Translations.review(this,input,expired,done) },
+                    display = { lines ->
+                        val latest = lines.last()
+                        original = latest.source
+                        caption = latest.text.body
+                        lectureLines = lines
+                        onCaption?.invoke()
+                    },
+                    save = { line -> archiveLecture(line.time,line.source,line.text.saved()) })
+                Translations.warmLecture(this)
+            }
+            val sink: CaptionSink = pipeline?.let { it::accept } ?: ::submit
+            speechEngine(this,korean,profile.modern,terms,sink).use { recognizer ->
                 val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
                 // Keep reading 100 ms at a time, but absorb occasional slow native decoding steps.
@@ -188,12 +210,15 @@ class ListeningService : Service() {
             failure = "듣기 중단 · " + e.localizedMessage
         } finally {
             running.set(false)
-            translation.execute {
+            fun closeSession() {
                 client.close()
                 archive.execute {
                     journal.close()
                     android.os.Handler(mainLooper).post {
-                        if (failure != null) caption = failure
+                        if (failure != null) {
+                            lectureLines = emptyList()
+                            caption = failure
+                        }
                         else if (original.isEmpty()) caption = "듣기를 중지했습니다."
                         active = false
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -202,6 +227,7 @@ class ListeningService : Service() {
                 }
                 archive.shutdown()
             }
+            if (pipeline != null) pipeline.finish(::closeSession) else translation.execute(::closeSession)
             translation.shutdown()
         }
     }

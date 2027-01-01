@@ -42,19 +42,20 @@ internal class Opus(private val root: File, private val korean: Boolean) : Close
         }
     }
 
-    fun translate(text: String): String {
+    fun translate(text: String, expired: () -> Boolean = { false }): String {
+        check(!expired())
         val ids = source.encode(text)
         require(ids.size in 2..512) { "문장을 나누어 주세요." }
         OnnxTensor.createTensor(env,arrayOf(ids)).use { input ->
             OnnxTensor.createTensor(env,arrayOf(LongArray(ids.size) { 1L })).use { mask ->
                 encoder.run(mapOf("input_ids" to input,"attention_mask" to mask)).use { encoded ->
-                    return decode(encoded[0] as OnnxTensor,mask,minOf(192,ids.size*3+12))
+                    return decode(encoded[0] as OnnxTensor,mask,minOf(192,ids.size*3+12),expired)
                 }
             }
         }
     }
 
-    private fun decode(hidden: OnnxTensor,mask: OnnxTensor,limit: Int): String {
+    private fun decode(hidden: OnnxTensor,mask: OnnxTensor,limit: Int,expired: () -> Boolean): String {
         val feeds = mutableMapOf("encoder_hidden_states" to hidden,"encoder_attention_mask" to mask)
         val names = decoder.inputNames.filter { it.startsWith("past_key_values.") }
         val generated = StringBuilder()
@@ -65,6 +66,7 @@ internal class Opus(private val root: File, private val korean: Boolean) : Close
         try {
             var token = start
             for (step in 0 until limit) {
+                check(!expired()) { "문장 검토 시간 초과" }
                 for (name in names) {
                     val owner = if (".encoder." in name) first else last
                     feeds[name] = if (owner == null) empty else
