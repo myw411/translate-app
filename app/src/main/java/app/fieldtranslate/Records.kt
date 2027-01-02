@@ -76,8 +76,11 @@ internal fun String.preview(limit: Int): String {
 }
 
 /** Keep the daily index short. The full text stays available in detail and exports. */
-internal fun report(entries: List<Entry>): String = entries.groupBy { it.name }.map { (name, rows) ->
-    val lines = rows.groupBy { it.kind }.map { (kind, group) ->
+internal fun report(entries: List<Entry>, recaps: Map<String,LectureRecap> = entries.lectureRecaps()): String =
+    entries.groupBy { it.name }.map { (name, rows) ->
+    val lectures = rows.mapNotNull { it.lecture?.id }.distinct().mapNotNull { recaps[it] }
+    val lines = lectures.map { "강의 요약  " + it.lead } +
+        rows.filter { it.lecture == null }.groupBy { it.kind }.map { (kind, group) ->
         val samples = group.map { it.excerpt }.distinct()
         val brief = if (kind == "강의") {
             summarize(samples.map { Excerpt("", it, it) }).replace('\n', ' ')

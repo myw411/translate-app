@@ -32,6 +32,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
     private var pending: ExportRequest? = null
     private var day = LocalDate.now()
     private var rows = emptyList<Entry>()
+    private var recaps = emptyMap<String,LectureRecap>()
     private var back: (() -> Unit)? = null
 
     private val chooser = activity.activityResultRegistry.register(
@@ -120,6 +121,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
     fun leave() {
         version++
         rows = emptyList()
+        recaps = emptyMap()
         isHistory = false
         back = null
     }
@@ -381,9 +383,12 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         val loading = label(body,"기록을 불러오는 중…")
         work({
             val data = journal.read(date)
-            Triple(data,report(data),journal.hasPreviousDrafts())
-        }, "기록을 불러오지 못했습니다.") { (data, summary, backup) ->
+            val highlights = data.lectureRecaps()
+            Triple(data,report(data,highlights),journal.hasPreviousDrafts() to highlights)
+        }, "기록을 불러오지 못했습니다.") { (data, summary, index) ->
             if (version != stamp) return@work
+            val (backup, highlights) = index
+            recaps = highlights
             rows = data
             body.removeView(loading)
             send.isEnabled = data.isNotEmpty()
@@ -476,7 +481,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         }
         fun bind(item: Entry, count: Int) {
             time.text = item.time.takeLast(5)
-            category.text = listOf(item.category,item.lecture?.let { "${it.profile}번 · ${count}문장" }.orEmpty(),
+            category.text = listOf(item.category,item.lecture?.let { "${it.profile}번 · ${count}개 자막" }.orEmpty(),
                 item.name.takeIf { item.subtitle.isNotBlank() }.orEmpty(),item.tags.labels)
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
             val icon = when (item.category) {
@@ -489,7 +494,8 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             category.setCompoundDrawablesRelativeWithIntrinsicBounds(LineIcon(icon,Ink.dark,dp(17)),null,null,null)
             category.compoundDrawablePadding = dp(6)
             name.text = item.headline
-            excerpt.text = if (item.kind == "문답") "질문  " + item.original.preview(60) + "\n답변  " +
+            excerpt.text = item.lecture?.let { recaps[it.id]?.lead } ?:
+                if (item.kind == "문답") "질문  " + item.original.preview(60) + "\n답변  " +
                 item.result.ifBlank { "미확인" }.preview(60) else item.excerpt.preview(105)
         }
     }
@@ -539,25 +545,83 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         update()
     }
 
-    private fun openCard(card: List<Entry>, start: Int) {
+    private fun openCard(card: List<Entry>, start: Int, details: Boolean = false) {
         val head = card.first()
         val lecture = head.lecture ?: return show(head,start)
-        clear { open(day,start) }
+        fun goUp() { if (details) openCard(card,start) else open(day,start) }
+        clear { goUp() }
         val nav = row(body)
-        button(nav,"‹ 기록",compact=true) { open(day,start) }
+        button(nav,if (details) "‹ 강의 요약" else "‹ 기록",compact=true) { goUp() }
+        nav.addView(Space(ctx),weight())
         button(nav,"강의 삭제",danger=true,compact=true) { delete(card) }
+        if (!details) {
+            val panel = scroller(body)
+            val highlights = recaps.getValue(lecture.id)
+            label(panel,"${head.time.takeLast(5)} ~ ${card.last().time.takeLast(5)}  ·  ${lecture.profile}번  ·  자막 ${card.size}개",14,true,Ink.soft)
+            heading(panel,head.name)
+            gap(panel)
+            label(panel,"강의 요약",19,true,Ink.blue)
+            label(panel,"저장한 번역에서 자동으로 뽑은 문장입니다.",14,false,Ink.soft)
+            fun block(title: String, text: String) {
+                gap(panel,8)
+                val section = column(panel).apply {
+                    background = box(Ink.pale)
+                    setPadding(dp(14),dp(9),dp(14),dp(11))
+                }
+                label(section,title,14,true,Ink.blue)
+                label(section,text,17).apply { setLineSpacing(dp(4).toFloat(),1f); setTextIsSelectable(true) }
+            }
+            highlights.points.forEachIndexed { i,text -> block("핵심 " + (i+1),text) }
+            if (highlights.exchange.isNotEmpty()) {
+                block("질문",highlights.exchange.first())
+                block("이어진 설명",highlights.exchange.last())
+            } else if (highlights.points.isEmpty()) label(panel,highlights.lead)
+            if (highlights.flagged) label(panel,"번역이 없거나 확인이 필요한 구간은 발췌에서 제외했습니다.",14,false,Ink.soft)
+            val notes = card.map { it.tags.note }.filter(String::isNotBlank).distinct()
+            if (notes.isNotEmpty()) block("내 메모",notes.joinToString("\n"))
+            gap(panel,14)
+            fun expand(title: String, read: (Entry) -> String) {
+                val toggle = button(panel,ctx.getString(R.string.expand_section,title)) {}
+                val full = label(panel,"",17).apply {
+                    visibility = View.GONE
+                    setLineSpacing(dp(5).toFloat(),1f)
+                    setTextIsSelectable(true)
+                }
+                toggle.setOnClickListener {
+                    val show = full.visibility != View.VISIBLE
+                    if (show && full.text.isEmpty()) full.text = card.chunked(5).joinToString("\n\n") { group ->
+                        group.map(read).filter(String::isNotBlank).joinToString(" ")
+                    }.trim().ifEmpty { "저장된 내용이 없습니다." }
+                    full.visibility = if (show) View.VISIBLE else View.GONE
+                    toggle.text = ctx.getString(if (show) R.string.collapse_section else R.string.expand_section,title)
+                }
+            }
+            expand("전체 번역") { it.result }
+            expand("전체 원문") { it.original }
+            button(panel,"자막 선택 · 수정 · 발췌") { openCard(card,start,true) }
+            return
+        }
         heading(body,head.name)
-        label(body,"${lecture.profile}번  ·  ${head.time.takeLast(5)} ~ ${card.last().time.takeLast(5)}  ·  ${card.size}문장",14,true,Ink.blue)
         label(body,"눌러서 선택 · 길게 눌러 문장 수정이나 삭제",14,false,Ink.soft)
         val list = ListView(ctx).apply {
             choiceMode = ListView.CHOICE_MODE_MULTIPLE
-            adapter = ArrayAdapter(activity,android.R.layout.simple_list_item_multiple_choice,
+            adapter = object : ArrayAdapter<String>(activity,android.R.layout.simple_list_item_multiple_choice,
                 card.mapIndexed { i,e ->
                     val stamp = requireNotNull(e.lecture)
                     val timing = if (stamp.delayMs < 0) "" else " · ${stamp.engine} · ${stamp.delayMs} ms"
                     listOf("${i+1}  ·  ${e.time.takeLast(5)}$timing",decisionLabel(stamp.decision),e.subtitle,e.result,e.original,
                         e.tags.labels,e.tags.note).filter(String::isNotBlank).joinToString("\n")
-                })
+                }) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    (super.getView(position,convertView,parent) as CheckedTextView).apply {
+                        layoutParams?.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                        setSingleLine(false)
+                        ellipsize = null
+                        typeface = normal
+                        textSize = 16f
+                        setPadding(dp(12),dp(12),dp(12),dp(12))
+                    }
+            }
         }
         body.addView(list,stretch())
         fun selected() = card.filterIndexed { i,_ -> list.isItemChecked(i) }

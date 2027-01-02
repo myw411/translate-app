@@ -9,4 +9,7 @@
     <string name="ocr_working">%1$s\n번역 중…</string>
     <string name="ready">번역 준비 완료</string>
     <string name="save_excerpt">%1$d개 발췌 저장</string>
+    <string name="photo_draft">첫 번역 · 검토 중\n%1$s</string>
+    <string name="expand_section">%1$s 펼치기</string>
+    <string name="collapse_section">%1$s 접기</string>
 </resources>
