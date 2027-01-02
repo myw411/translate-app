@@ -4,7 +4,6 @@ import javax.swing.*;
 import java.awt.*;
 import java.io.*;
 import java.net.*;
-import java.net.http.WebSocketHandshakeException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -25,6 +24,7 @@ public final class Relay {
     private final SecureRandom random=new SecureRandom();
     private volatile String pin="";
     private volatile boolean allowLive;
+    private final Set<String> blocked=ConcurrentHashMap.newKeySet();
     private char[] soniox,openai;
     private JLabel status,code;
     private int errors;
@@ -105,6 +105,7 @@ public final class Relay {
                 while ((line=stream.readLine())!=null) {
                     if (line.startsWith("INSTRUMENTATION_STATUS: sample=")) {
                         String payload=line.substring(line.indexOf("sample="));
+                        if (payload.startsWith("sample=blocked") && blocked.isEmpty()) blocked.add("NO_RESPONSE");
                         if (payload.matches("sample=(pcm|audio|live|delivery|blocked|cloud)\\t.*"))
                             System.out.println(payload);
                     }
@@ -112,10 +113,13 @@ public final class Relay {
                 }
             }
             if (reader.waitFor()!=0 || !ok) throw new IOException();
-            notice("합성음 절차 종료 · 결과 확인 후 직접 듣기를 시작하세요.");
+            if (!blocked.isEmpty()) {
+                notice("합성음 비교 미완료 · "+String.join(", ",blocked));
+                SwingUtilities.invokeLater(()->code.setText("실패한 시험이 있어 마이크 전송을 잠갔습니다."));
+            } else notice("합성음 절차 종료 · 결과 확인 후 직접 듣기를 시작하세요.");
             System.out.println("PROBE_FINISHED");
             if (simulation) System.exit(0);
-            else {
+            else if (blocked.isEmpty()) {
                 rotate();
                 allowLive=true;
             }
@@ -148,7 +152,8 @@ public final class Relay {
             };
             String name=sx ? "14번" : "15번";
             if (!simulation) notice(name+" · "+(live?"직접 승인한 강의":"합성음")+" 연결 중");
-            try (Provider provider=new Provider(sx,sink)) {
+            Provider provider=new Provider(sx,sink);
+            try (provider) {
                 if (!simulation) provider.open(sx?soniox:openai);
                 sink.emit(READY,"");
                 if (!simulation) notice(name+" · "+(live?"사용자가 시작한 강의 전송 중":"합성음 전송 중"));
@@ -174,10 +179,8 @@ public final class Relay {
                 else provider.finish();
                 sink.emit(END,"");
             } catch (Exception error) {
-                Throwable cause=error;
-                while (cause.getCause()!=null) cause=cause.getCause();
-                String reason=cause instanceof WebSocketHandshakeException h ?
-                    "HTTP "+h.getResponse().statusCode() : cause instanceof TimeoutException ? "TIMEOUT" : "STREAM";
+                String reason=provider.diagnosis(error);
+                if (!live) blocked.add(name+" "+reason);
                 notice(name+" · "+reason+" · 결제, 권한과 연결 상태를 확인하세요.");
                 sink.emit(FAIL,reason);
             } finally {

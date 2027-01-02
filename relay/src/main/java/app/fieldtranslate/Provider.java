@@ -20,6 +20,7 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
     private final CompletableFuture<Void> configured=new CompletableFuture<>();
     private WebSocket ws;
     private volatile boolean ending;
+    private volatile String diagnostic;
     private short previous;
     private boolean started;
 
@@ -81,10 +82,51 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
         finished.get(14,TimeUnit.SECONDS);
     }
 
+    // Return only locally defined categories. Upstream payloads can include credentials,
+    // transcript text, account IDs or request IDs and must never be logged.
+    static String category(String raw) {
+        String s=raw.toLowerCase(Locale.ROOT);
+        for (String code:List.of("credit_balance_exhausted","insufficient_funds","payment_required",
+            "organization_spend_limit_exceeded","api_key_spend_limit_exceeded","organization_usage_limit_exceeded",
+            "project_spend_limit_exceeded","permission_denied","model_not_found","invalid_api_key",
+            "insufficient_quota","rate_limit_exceeded","unsupported_model","invalid_model","unauthorized",
+            "unsupported_parameter","invalid_value","server_error"))
+            if (s.contains(code)) return code.toUpperCase(Locale.ROOT);
+        if (s.contains("credit") || s.contains("balance") || s.contains("funds") ||
+            s.contains("billing") || s.contains("payment")) return "BALANCE";
+        if (s.contains("limit") || s.contains("quota") || s.contains("concurren")) return "USAGE_LIMIT";
+        if (s.contains("region")) return "REGION";
+        if (s.contains("permission") || s.contains("access") || s.contains("scope")) return "PERMISSION";
+        if (s.contains("api key") || s.contains("api_key") || s.contains("authentication")) return "AUTH";
+        if (s.contains("transcription")) return "TRANSCRIPTION_CONFIG";
+        if (s.contains("language")) return "LANGUAGE";
+        if (s.contains("model")) return "MODEL";
+        if (s.contains("format") || s.contains("sample rate")) return "FORMAT";
+        if (s.contains("unknown_parameter") || s.contains("invalid_request")) return "REQUEST";
+        if (s.contains("timeout")) return "TIMEOUT";
+        return "PROVIDER";
+    }
+
+    String diagnosis(Throwable error) {
+        if (diagnostic!=null) return diagnostic;
+        for (Throwable cause=error;cause!=null;cause=cause.getCause()) {
+            if (cause instanceof WebSocketHandshakeException h) return "HTTP "+h.getResponse().statusCode();
+            if (cause instanceof java.net.SocketTimeoutException || cause instanceof TimeoutException) return "TIMEOUT";
+            if (cause instanceof javax.net.ssl.SSLException) return "TLS";
+            if (cause instanceof java.net.UnknownHostException) return "DNS";
+            if (cause instanceof java.net.ConnectException) return "CONNECT";
+        }
+        return "STREAM";
+    }
+
     void event(String json) throws IOException {
         JsonObject e=JsonParser.parseString(json).getAsJsonObject();
         if (soniox) {
-            if (e.has("error_code") || e.has("error")) throw new IOException();
+            if (e.has("error_code") || e.has("error")) {
+                String number=e.has("error_code") ? e.get("error_code").toString() : "";
+                diagnostic=(number.matches("[0-9]{3}") ? number+" " : "")+category(json);
+                throw new IOException();
+            }
             if (e.has("tokens")) {
                 StringBuilder en=new StringBuilder(), ko=new StringBuilder();
                 for (JsonElement entry:e.getAsJsonArray("tokens")) {
@@ -107,7 +149,10 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
                 case "session.input_transcript.delta" -> sink.emit(EN,e.get("delta").getAsString());
                 case "session.output_transcript.delta" -> sink.emit(KO,e.get("delta").getAsString());
                 case "session.closed" -> finished.complete(null);
-                case "error","session.error" -> throw new IOException();
+                case "error","session.error" -> {
+                    diagnostic=category(json);
+                    throw new IOException();
+                }
                 default -> { /* Translated audio is not played or retained. */ }
             }
         }
@@ -122,7 +167,11 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
                 message.setLength(0);
             }
             socket.request(1);
-        } catch (Exception ignored) { fail(); socket.abort(); }
+        } catch (Exception ignored) {
+            if (diagnostic==null) diagnostic="EVENT";
+            fail();
+            socket.abort();
+        }
         return null;
     }
     private void fail() {
@@ -130,7 +179,11 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
         finished.completeExceptionally(new IOException());
     }
     @Override public void onError(WebSocket socket,Throwable error) { fail(); }
-    @Override public CompletionStage<?> onClose(WebSocket socket,int status,String reason) { fail(); return null; }
+    @Override public CompletionStage<?> onClose(WebSocket socket,int status,String reason) {
+        if (diagnostic==null && !finished.isDone()) diagnostic="SOCKET "+status+" "+category(reason);
+        fail();
+        return null;
+    }
     @Override public void close() {
         if (ws!=null) {
             if (finished.isDone() && !finished.isCompletedExceptionally()) {

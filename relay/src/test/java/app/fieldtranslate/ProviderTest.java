@@ -7,6 +7,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ProviderTest {
+    @Test public void errorLogHasCategoriesOnly() {
+        assertEquals("CREDIT_BALANCE_EXHAUSTED",Provider.category("credit_balance_exhausted sensitive"));
+        assertEquals("PERMISSION",Provider.category("Missing permission for sensitive"));
+        assertEquals("PROVIDER",Provider.category("sensitive"));
+        var p=new Provider(true,(k,s)->{});
+        assertThrows(IOException.class,()->p.event("{\"error_code\":402,\"error_message\":\"no funds for sensitive\"}"));
+        assertEquals("402 BALANCE",p.diagnosis(new IOException()));
+    }
     @Test public void sonioxPublishesFinalOnly() throws Exception {
         var received=new ArrayList<String>();
         try (Provider p=new Provider(true,(k,s)->received.add(k+s))) {
