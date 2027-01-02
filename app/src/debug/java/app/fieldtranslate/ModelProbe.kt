@@ -31,6 +31,11 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
+            if (group == "recapPhoto") {
+                recapPhoto()
+                finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
+                return
+            }
             if (group == "cloud" || group == "cloudMock") {
                 check(fixture.matches(Regex("[0-9a-f]{64}")))
                 val probe=LiveProbe(targetContext,samples) { fields -> row(*fields) }
@@ -144,6 +149,57 @@ class ModelProbe : Instrumentation() {
     }
 
     // Upgrade an isolated schema fixture. Never open field.db, including on failure.
+    private fun recapPhoto() {
+        val stamp = LectureStamp("demo","2026-01-01",16)
+        val card = listOf("이 제품은 실내에서","장애물을 감지합니다.","배터리는 얼마나 가나요?",
+            "한 번 충전하면 8시간 작동합니다.").mapIndexed { index,text ->
+            Entry(index.toLong(),stamp.day+" 10:00","예시","강의","",text,lecture=stamp)
+        }
+        val summary = card.lectureRecaps().getValue(stamp.id)
+        check(summary.lead == "이 제품은 실내에서 장애물을 감지합니다.")
+        check(summary.exchange.last().contains("8시간") && summary.lead in report(card))
+        row("recap",summary.points.size,summary.exchange.size)
+        val bitmap = androidx.core.graphics.createBitmap(1260,260)
+        val lines = listOf("The sensor detects objects within","5 meters and sends a warning.")
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 55f }
+        lines.forEachIndexed { i,s -> canvas.drawText(s,38f,95f+78*i,ink) }
+        val image = com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap,0)
+        val reader = com.google.mlkit.vision.text.TextRecognition.getClient(
+            com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+        val read = try { Tasks.await(reader.process(image)) } finally { reader.close(); bitmap.recycle() }
+        val printed = read.textBlocks.flatMapIndexed { i,b -> b.lines.map { l ->
+            val box = requireNotNull(l.boundingBox)
+            PrintedLine(l.text,box.left,box.top,box.height(),i)
+        } }
+        val source = passageParagraphs(printed).single()
+        row("fixture",isPassage(printed),source)
+        check(isPassage(printed) && source == lines.joinToString(" "))
+        translator(false).use { ml ->
+            val t = now()
+            val answer = Tasks.await(Translations.photo(targetContext,ml,source,
+                ProtectedPhrase(source,emptyList()),t+15000L,{ row("draft",now()-t,it) }) { false })
+            row("photo",answer.engine,now()-t,answer.saved())
+            check(answer.body.any { it in '가'..'힣' } && LectureFacts.values(answer.body) == listOf("5m"))
+            val opus = java.util.concurrent.CompletableFuture<String?>()
+            val started = now()
+            Translations.review(targetContext,source,{ false },{ opus.complete(it) })
+            val raw = opus.get(10,java.util.concurrent.TimeUnit.SECONDS)
+            row("opus",now()-started,raw.orEmpty())
+            check(!raw.isNullOrBlank())
+            val warm = now()
+            val repeat = Tasks.await(Translations.photo(targetContext,ml,source,
+                ProtectedPhrase(source,emptyList()),warm+15000L) { false })
+            row("warm",repeat.engine,now()-warm,repeat.saved())
+            check(LectureFacts.values(repeat.body) == listOf("5m"))
+            val fallback = Tasks.await(Translations.photo(targetContext,ml,source,
+                ProtectedPhrase(source,emptyList()),0L) { false })
+            row("fallback",fallback.engine,fallback.saved())
+            check(fallback.engine == "ML Kit")
+        }
+    }
+
     private fun trialRecords() {
         val name = "probe-" + java.util.UUID.randomUUID() + ".db"
         val ctx = targetContext
