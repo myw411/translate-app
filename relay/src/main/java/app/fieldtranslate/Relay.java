@@ -16,7 +16,23 @@ import static app.fieldtranslate.BridgeWire.*;
 
 /** Single-user comparison only. The paid path is gated by the local operator. */
 public final class Relay {
-    private final boolean simulation;
+    enum Mode {
+        MOCK, PAID, SONIOX;
+        // A topic changes the authenticated route, never the per-model attempt budget.
+        boolean accepts(String route) {
+            if (this==PAID) return route.matches("(14|15)/(normal|quiet|continuous|live)");
+            String kind=this==MOCK ? "mock" : "live";
+            if (route.equals("14/"+kind) || this==MOCK && route.equals("15/mock")) return true;
+            for (LectureTopic t:LectureTopic.values())
+                if (route.equals("16/"+kind+"/"+t.name())) return true;
+            return false;
+        }
+        String slot(String route) {
+            return route.startsWith("16/") ? route.substring(0,route.lastIndexOf('/')) : route;
+        }
+    }
+    private final Mode mode;
+    private final boolean simulation, solo;
     private final String fixture=HexFormat.of().formatHex(nonce());
     private final Set<String> used=new HashSet<>();
     private final CountDownLatch armed=new CountDownLatch(1);
@@ -29,7 +45,11 @@ public final class Relay {
     private JLabel status,code;
     private int errors;
 
-    Relay(boolean simulation) { this.simulation=simulation; }
+    Relay(Mode mode) {
+        this.mode=mode;
+        this.simulation=mode==Mode.MOCK;
+        this.solo=mode==Mode.SONIOX;
+    }
 
     private void notice(String text) {
         System.out.println(text);
@@ -49,29 +69,32 @@ public final class Relay {
         panel.setBorder(BorderFactory.createEmptyBorder(16,20,16,20));
         frame.add(panel);
         JPasswordField sx=new JPasswordField(38), oa=new JPasswordField(38);
-        panel.add(new JLabel("14번   Soniox 미국 프로젝트 키"));
+        panel.add(new JLabel(solo?"14번 · 16번 전용    Soniox 미국 프로젝트 키":"14번   Soniox 미국 프로젝트 키"));
         panel.add(sx);
-        panel.add(new JLabel("15번   OpenAI 프로젝트 키"));
-        panel.add(oa);
-        panel.add(new JLabel("두 업체에 합성음만 전송합니다. 과금됩니다. 마이크는 별도 승인입니다."));
-        JButton start=new JButton("키를 메모리에 넣고 합성음 비교 시작");
+        if (!solo) {
+            panel.add(new JLabel("15번   OpenAI 프로젝트 키"));
+            panel.add(oa);
+        }
+        panel.add(new JLabel(solo?"휴대폰 승인 후 Soniox에만 전송 · 각 1회, 최대 4분 30초 · 유료":
+            "두 업체에 합성음만 전송합니다. 과금됩니다. 마이크는 별도 승인입니다."));
+        JButton start=new JButton(solo?"키를 메모리에 넣고 시험 코드 표시":"키를 메모리에 넣고 합성음 비교 시작");
         panel.add(start);
         status=new JLabel("키를 채팅이나 휴대폰에 입력하지 마세요.");
         panel.add(status);
-        code=new JLabel("합성음 비교를 마친 후 휴대폰 시험 코드를 표시합니다.");
+        code=new JLabel(solo?"코드 발급만으로 과금되지 않습니다. 유료 합성음 시험은 생략합니다.":"합성음 비교를 마친 후 휴대폰 시험 코드를 표시합니다.");
         panel.add(code);
         JButton stop=new JButton("연결 종료 및 프로그램 닫기");
         stop.addActionListener(e->System.exit(0));
         panel.add(stop);
         start.addActionListener(e->{
             char[] a=sx.getPassword(), b=oa.getPassword();
-            if (!usable(a) || !usable(b) || !new String(b).startsWith("sk-") || Arrays.equals(a,b)
-                || new String(a).startsWith("sk-proj-")) {
+            if (!usable(a) || new String(a).startsWith("sk-") ||
+                (!solo && (!usable(b) || !new String(b).startsWith("sk-") || Arrays.equals(a,b)))) {
                 Arrays.fill(a,'\0'); Arrays.fill(b,'\0');
                 status.setText("키 종류, 길이와 공백을 확인해 주세요.");
                 return;
             }
-            soniox=a; openai=b;
+            soniox=a; openai=solo?null:b;
             sx.setText(""); oa.setText("");
             sx.setEnabled(false); oa.setEnabled(false); start.setEnabled(false);
             armed.countDown();
@@ -92,7 +115,7 @@ public final class Relay {
         try {
             String adb=System.getenv("FIELD_ADB"), target=System.getenv("ANDROID_SERIAL");
             String hashes=System.getenv("FIELD_SAMPLE_HASHES");
-            if (adb==null || target==null || hashes==null || !hashes.matches("[a-f0-9]{384}"))
+            if (adb==null || target==null || hashes==null || !simulation && !hashes.matches("[a-f0-9]{384}"))
                 throw new IOException();
             var command=new ProcessBuilder(adb,"-s",target,"shell","am","instrument","-w","-r",
                 "-e","group",simulation?"cloudMock":"cloud","-e","fixture",fixture,
@@ -136,23 +159,25 @@ public final class Relay {
             var in=new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             var out=new DataOutputStream(socket.getOutputStream());
             String route=in.readUTF();
-            if (!route.matches("(14|15)/(normal|quiet|continuous|mock|live)")) return;
-            boolean live=route.endsWith("/live"), sx=route.startsWith("14/");
-            if (simulation!=route.endsWith("/mock") || live && (!allowLive || pin.isEmpty())) return;
-            if (used.contains(route)) return;
+            if (!mode.accepts(route)) return;
+            String slot=mode.slot(route);
+            boolean live=slot.endsWith("/live"), sx=!slot.startsWith("15/");
+            LectureTopic topic=slot.startsWith("16/") ? LectureTopic.valueOf(route.substring(slot.length()+1)) : null;
+            if (live && (!allowLive || pin.isEmpty())) return;
+            if (used.contains(slot)) return;
             try { verify(in,out,route,live?pin:fixture); }
             catch (IOException invalid) {
                 if (++errors>=5) System.exit(5);
                 return;
             }
-            used.add(route);
+            used.add(slot);
             if (live) { pin=""; SwingUtilities.invokeLater(()->code.setText("연결 중 · 이전 코드는 만료되었습니다.")); }
             Provider.Sink sink=(kind,text)->{
                 synchronized(out) { out.writeByte(kind); out.writeUTF(text); out.flush(); }
             };
-            String name=sx ? "14번" : "15번";
+            String name=slot.substring(0,2)+"번"+(topic==null?"":" · "+topic.label);
             if (!simulation) notice(name+" · "+(live?"직접 승인한 강의":"합성음")+" 연결 중");
-            Provider provider=new Provider(sx,sink);
+            Provider provider=new Provider(sx,topic,sink);
             try (provider) {
                 if (!simulation) provider.open(sx?soniox:openai);
                 sink.emit(READY,"");
@@ -169,15 +194,25 @@ public final class Relay {
                     in.readFully(pcm);
                     if (simulation) {
                         if (bytes==3200) {
-                            sink.emit(EN,"A simple ");
-                            sink.emit(EN,"test.");
-                            sink.emit(KO,"시험 ");
+                            if (topic==null) {
+                                sink.emit(EN,"A simple ");
+                                sink.emit(EN,"test.");
+                                sink.emit(KO,"시험 ");
+                            } else provider.event("""
+                                {"tokens":[{"text":"A simple test.","is_final":true,"translation_status":"original"},
+                                 {"text":"시험 ","is_final":true,"translation_status":"translation"},
+                                 {"text":"임시","is_final":false,"translation_status":"translation"}]}
+                                """);
                         }
                     } else provider.audio(pcm);
                 }
-                if (simulation) sink.emit(KO,"문장입니다.");
+                if (simulation && topic!=null) provider.event("""
+                    {"tokens":[{"text":"문장입니다.","is_final":true,"translation_status":"translation"}]}
+                    """);
+                else if (simulation) sink.emit(KO,"문장입니다.");
                 else provider.finish();
                 sink.emit(END,"");
+                if (live) notice(name+" · 전송 종료");
             } catch (Exception error) {
                 String reason=provider.diagnosis(error);
                 if (!live) blocked.add(name+" "+reason);
@@ -185,10 +220,9 @@ public final class Relay {
                 sink.emit(FAIL,reason);
             } finally {
                 if (live) {
-                    if (used.contains("14/live") && used.contains("15/live")) {
+                    if (used.contains("14/live") && used.contains(solo?"16/live":"15/live")) {
                         allowLive=false;
-                        notice("두 온라인 시험이 종료됐습니다. 창을 닫아 주세요.");
-                        SwingUtilities.invokeLater(()->code.setText("시험 코드 만료"));
+                        SwingUtilities.invokeLater(()->code.setText("두 시험 코드 만료 · 연결 종료 버튼으로 창을 닫아 주세요."));
                     } else rotate();
                 }
             }
@@ -208,7 +242,11 @@ public final class Relay {
             if (!armed.await(30,TimeUnit.MINUTES)) System.exit(4);
             var timer=Executors.newSingleThreadScheduledExecutor();
             timer.schedule(()->System.exit(4),40,TimeUnit.MINUTES);
-            new Thread(this::runProbe,"fixture").start();
+            if (solo) {
+                notice("휴대폰에서 14번과 16번을 선택하세요. 전송 대기 중입니다.");
+                rotate();
+                allowLive=true;
+            } else new Thread(this::runProbe,"fixture").start();
             while (true) {
                 Socket socket=server.accept();
                 if (busy.compareAndSet(false,true)) new Thread(()->handle(socket),"stream").start();
@@ -218,8 +256,8 @@ public final class Relay {
     }
 
     public static void main(String[] args) {
-        if (args.length!=1 || (!args[0].equals("--mock") && !args[0].equals("--paid"))) System.exit(2);
-        try { new Relay(args[0].equals("--mock")).start(); }
+        if (args.length!=1 || !args[0].matches("--(mock|paid|soniox)")) System.exit(2);
+        try { new Relay(Mode.valueOf(args[0].substring(2).toUpperCase(java.util.Locale.ROOT))).start(); }
         catch (Exception ignored) { System.err.println("LOCAL_BRIDGE_UNAVAILABLE"); System.exit(2); }
     }
 }

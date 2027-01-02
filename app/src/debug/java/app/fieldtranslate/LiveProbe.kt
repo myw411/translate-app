@@ -113,7 +113,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
     }
 
     fun mock(ticket: String) {
-        for (profile in listOf(Profile.SONIOX,Profile.OPENAI)) {
+        for (profile in listOf(Profile.SONIOX,Profile.OPENAI,Profile.SONIOX_TOPIC)) {
             val output=online(profile,"mock",ShortArray(4800),ticket)
             check(output.single().source=="A simple test.")
             check(output.single().text.body=="시험 문장입니다.")
@@ -127,7 +127,9 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
         bytes.asShortBuffer().put(pcm)
         row("pcm",id,name,digest(bytes.array()),pcm.size)
         val output=mutableListOf<LectureLine>()
-        OnlineLecture.open(profile,name,ticket) { line -> output.add(line) }.use { engine ->
+        val topic=if (profile==Profile.SONIOX_TOPIC) LectureTopic.BUSINESS else null
+        val previews=mutableListOf<String>()
+        OnlineLecture.open(profile,name,ticket,topic,preview={previews.add(it)}) { line -> output.add(line) }.use { engine ->
             val start=monotonicMs()
             var maxLate=0L
             val clock=SpeechClock()
@@ -142,6 +144,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                 }
             }
             val ready=output.filter { it.text.body.isNotBlank() }
+            if (topic!=null) check("임시" in previews && previews.last().isEmpty())
             check(ready.isNotEmpty())
             row("audio",id,name,clock.maxWait,maxLate,monotonicMs()-start-pcm.size/16)
             row("delivery",id,name,ready.first().readyAt-start,ready.last().readyAt-start-pcm.size/16)

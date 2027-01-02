@@ -376,18 +376,42 @@ class MainActivity : ComponentActivity() {
                 isSaveEnabled = false
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
+            val topics = LectureTopic.values()
+            val chooser = if (selected==Profile.SONIOX_TOPIC) Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,
+                    topics.map { it.label })
+                contentDescription = "강의 분야"
+            } else null
+            val form = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(u.dp(21),0,u.dp(21),0)
+                if (chooser!=null) {
+                    u.label(this,"전송할 강의 분야",14,true)
+                    addView(chooser)
+                    val hint = u.label(this,"",13,false,Ink.soft)
+                    chooser.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                        override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                        override fun onItemSelected(parent: AdapterView<*>?,view: View?,pos: Int,id: Long) {
+                            val topic=topics[pos]
+                            hint.text=(0 until topic.count()).joinToString(" · ") { topic.source(it) }
+                        }
+                    }
+                }
+                addView(field)
+            }
             val dialog = android.app.AlertDialog.Builder(this)
-                .setTitle(selected.provider+" · 유료 온라인 강의")
+                .setTitle("${selected.ordinal+1}번 · ${selected.provider} 유료 강의")
                 .setMessage("이번 듣기 동안 주변 소리를 포함한 마이크 음성이 연결된 PC를 거쳐 "+
                     selected.provider+"로 전송됩니다. 화면을 떠나도 계속되며 듣기 중지 또는 최대 4분 30초 후 종료합니다. "+
-                    "영어와 한국어는 통역 앱에 저장합니다. API 키는 여기에 입력하지 마세요.")
-                .setView(field)
+                    "영어와 한국어는 통역 앱에 저장합니다. API 키는 여기에 입력하지 마세요."+
+                    if (chooser==null) "" else "\n선택한 분야 설명과 공개 영한 용어 쌍도 보냅니다. 개인 용어집과 강의명은 보내지 않습니다.")
+                .setView(ScrollView(this).apply { addView(form) })
                 .setNegativeButton("취소",null)
                 .setPositiveButton("전송 동의 후 듣기",null).create()
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             dialog.show()
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val consent = OnlineConsent(selected,field.text.toString())
+                val consent = OnlineConsent(selected,field.text.toString(),topic=chooser?.selectedItemPosition?.let { topics.getOrNull(it) })
                 if (!consent.valid(Profile.selected(this),talk,korean)) {
                     field.error = "PC에 표시된 이번 시험 코드를 확인하세요."
                 } else if (page=="voice" && !ListeningService.active &&

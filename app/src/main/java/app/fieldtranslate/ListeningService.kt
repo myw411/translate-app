@@ -208,7 +208,8 @@ class ListeningService : Service() {
             }
             val sink: CaptionSink = pipeline?.let { p -> { raw, final -> p.acceptTimed(raw,final,timing) } } ?: ::submit
             val engine = if (approval==null) speechEngine(this,korean,profile.modern,terms,timing,sink)
-                else OnlineLecture.open(profile,"live",approval.code) { line ->
+                else OnlineLecture.open(profile,"live",approval.code,approval.topic,
+                    preview={ feed?.draft=it }) { line ->
                     archiveLecture(line.time,line.source,line.text.saved(),line)
                     original=line.source
                     caption=line.text.body

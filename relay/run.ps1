@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$Serial,
-    [Parameter(Mandatory=$true)][ValidateSet('mock','paid')][string]$Mode
+    [Parameter(Mandatory=$true)][ValidateSet('mock','paid','soniox')][string]$Mode
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -10,8 +10,10 @@ $lib = Join-Path $PSScriptRoot 'build\install\relay\lib\*'
 if ($Serial -notmatch '^[\w.:-]+$' -or (& $adb -s $Serial get-state) -ne 'device') {
     throw 'Select the paired test phone first.'
 }
-$hashes = foreach ($i in 0..5) {
-    (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "private\pack\samples\en$i.pcm")).Hash.ToLowerInvariant()
+if ($Mode -eq 'paid') {
+    $hashes = foreach ($i in 0..5) {
+        (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "private\pack\samples\en$i.pcm")).Hash.ToLowerInvariant()
+    }
 }
 $beforeSerial = $env:ANDROID_SERIAL
 $beforeAdb = $env:FIELD_ADB
@@ -21,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tunnel unavailable. No existing mapping was re
 try {
     $env:ANDROID_SERIAL = $Serial
     $env:FIELD_ADB = $adb
-    $env:FIELD_SAMPLE_HASHES = $hashes -join ''
+    $env:FIELD_SAMPLE_HASHES = if ($Mode -eq 'paid') { $hashes -join '' } else { 'none' }
     & $java '-Dfile.encoding=UTF-8' '-Dstdout.encoding=UTF-8' -cp $lib app.fieldtranslate.Relay "--$Mode"
     $result = $LASTEXITCODE
 } finally {

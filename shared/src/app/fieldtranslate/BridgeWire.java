@@ -10,7 +10,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** Only used over the paired ADB tunnel. No provider credentials on this link. */
 public final class BridgeWire {
     public static final int PORT=39451, LIVE_LIMIT=270, FIXTURE_LIMIT=30;
-    public static final int READY=1, EN=2, KO=3, END=4, FAIL=5;
+    public static final int READY=1, EN=2, KO=3, END=4, FAIL=5, PREVIEW=6;
     private static final SecureRandom random=new SecureRandom();
     public static byte[] nonce() {
         byte[] bytes=new byte[32];

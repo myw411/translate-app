@@ -14,6 +14,8 @@ import static app.fieldtranslate.BridgeWire.*;
 final class Provider implements WebSocket.Listener, AutoCloseable {
     interface Sink { void emit(int kind,String value) throws IOException; }
     private final boolean soniox;
+    private final LectureTopic topic;
+    private String preview="";
     private final Sink sink;
     private final StringBuilder message=new StringBuilder();
     private final CompletableFuture<Void> finished=new CompletableFuture<>();
@@ -24,13 +26,41 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
     private short previous;
     private boolean started;
 
-    Provider(boolean soniox, Sink sink) { this.soniox=soniox; this.sink=sink; }
+    Provider(boolean soniox, Sink sink) { this(soniox,null,sink); }
+
+    Provider(boolean soniox, LectureTopic topic, Sink sink) {
+        if (!soniox && topic!=null) throw new IllegalArgumentException();
+        this.soniox=soniox;
+        this.topic=topic;
+        this.sink=sink;
+    }
 
     String config() {
-        if (soniox) return """
+        if (soniox) {
+            String base="""
             {"model":"stt-rt-v6","audio_format":"pcm_s16le","sample_rate":16000,"num_channels":1,
              "language_hints":["en"],"translation":{"type":"one_way","target_language":"ko"}}
             """;
+            if (topic==null) return base;
+            JsonObject request=JsonParser.parseString(base).getAsJsonObject();
+            JsonObject context=new JsonObject(), domain=new JsonObject();
+            JsonArray general=new JsonArray(), terms=new JsonArray(), translations=new JsonArray();
+            domain.addProperty("key","domain");
+            domain.addProperty("value",topic.domain);
+            general.add(domain);
+            for (int i=0;i<topic.count();i++) {
+                terms.add(topic.source(i));
+                JsonObject term=new JsonObject();
+                term.addProperty("source",topic.source(i));
+                term.addProperty("target",topic.target(i));
+                translations.add(term);
+            }
+            context.add("general",general);
+            context.add("terms",terms);
+            context.add("translation_terms",translations);
+            request.add("context",context);
+            return request.toString();
+        }
         return """
             {"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}},
              "output":{"language":"ko"}}}}
@@ -128,18 +158,26 @@ final class Provider implements WebSocket.Listener, AutoCloseable {
                 throw new IOException();
             }
             if (e.has("tokens")) {
-                StringBuilder en=new StringBuilder(), ko=new StringBuilder();
+                StringBuilder en=new StringBuilder(), ko=new StringBuilder(), draft=new StringBuilder();
                 for (JsonElement entry:e.getAsJsonArray("tokens")) {
                     JsonObject token=entry.getAsJsonObject();
-                    if (!token.has("is_final") || !token.get("is_final").getAsBoolean()) continue;
+                    if (!token.has("is_final")) continue;
                     String text=token.get("text").getAsString();
                     if (text.equals("<end>") || text.equals("<fin>")) continue;
                     boolean translated=token.has("translation_status")
                         && "translation".equals(token.get("translation_status").getAsString());
+                    if (!token.get("is_final").getAsBoolean()) {
+                        if (topic!=null && translated) draft.append(text);
+                        continue;
+                    }
                     (translated?ko:en).append(text);
                 }
                 if (en.length()>0) sink.emit(EN,en.toString());
                 if (ko.length()>0) sink.emit(KO,ko.toString());
+                if (topic!=null && (!preview.contentEquals(draft) || ko.length()>0)) {
+                    preview=draft.toString();
+                    sink.emit(PREVIEW,preview);
+                }
             }
             if (e.has("finished") && e.get("finished").getAsBoolean()) finished.complete(null);
         } else {

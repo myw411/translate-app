@@ -1,6 +1,22 @@
 package app.fieldtranslate
 
 internal data class Page(val line: LectureLine, val index: Int, val total: Int, val body: String)
+
+/** Prefer punctuation near the reading width. Never split a token just to meet the target. */
+internal fun captionClauses(message: String): List<String> {
+    val parts=mutableListOf<String>()
+    var rest=message.trim()
+    while (rest.length>26) {
+        val breaks=(1..minOf(26,rest.lastIndex)).filter { rest[it].isWhitespace() }
+        val cut=breaks.lastOrNull { it>=10 && rest[it-1] in ".,?!。？！" }
+            ?: breaks.lastOrNull { it>=10 && rest.length-it>=6 }
+            ?: rest.indexOf(' ',10).takeIf { it>0 } ?: break
+        parts.add(rest.take(cut).trimEnd())
+        rest=rest.substring(cut).trimStart()
+    }
+    if (rest.isNotBlank()) parts.add(rest)
+    return parts
+}
 internal data class DisplayEvent(val line: Long, val page: Int, val total: Int,
                                 val wait: Long, val dwell: Long) {
     fun encoded() = "$page/$total,$wait,$dwell;"
@@ -13,6 +29,7 @@ internal class LiveFeed(private var record: ((DisplayEvent) -> Unit)?) {
         private set
     @Volatile var overloaded = false
     @Volatile var problem: String? = null
+    @Volatile var draft: String = ""
     private var visible: Page? = null
     private var first = 0L
     private var lastPage = 0L to 0
@@ -84,12 +101,15 @@ internal class LivePacer {
         jump = false
         val first = pending.firstOrNull() ?: return false
         val lag = now-first.line.readyAt
+        val compact=first.line.decision.startsWith("TOPIC_")
         val hold = when {
+            compact && (lag>=1550 || pending.size>=3) -> 640L
+            compact -> ((current?.body?.length ?: 0)*54L+430).coerceIn(850L,1750L)
             lag >= 2000 -> 650L
             pending.size >= 3 -> 1000L
             else -> ((current?.body?.length ?: 0)*68L+600).coerceIn(1200L,2300L)
         }
-        val catchUp = forced || lag >= 4000
+        val catchUp = forced || lag >= (if (compact) 3000 else 4000)
         if (current != null && !catchUp && now-since < hold) return false
         current?.let { remember(it) }
         skipped = 0

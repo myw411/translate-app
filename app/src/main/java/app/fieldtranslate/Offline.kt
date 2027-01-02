@@ -31,10 +31,11 @@ internal enum class Profile(val title: String,val modern: Boolean,val opus: Bool
     ADAPTIVE("강의 · 긴 문장 검토 + 구간별 수치 확인",true,false,true,true),
     LIVE("강의 · 실시간 자막 + 멈춰 읽기",true,false,true,true),
     SONIOX("온라인 강의 · Soniox",true,false,true,true),
-    OPENAI("온라인 강의 · OpenAI",true,false,true,true);
+    OPENAI("온라인 강의 · OpenAI",true,false,true,true),
+    SONIOX_TOPIC("온라인 강의 · Soniox 분야별 용어와 짧은 자막",true,false,true,true);
 
-    val online get() = this == SONIOX || this == OPENAI
-    val provider get() = if (this == SONIOX) "Soniox" else if (this == OPENAI) "OpenAI" else ""
+    val online get() = this == SONIOX || this == OPENAI || this == SONIOX_TOPIC
+    val provider get() = if (this == OPENAI) "OpenAI" else if (online) "Soniox" else ""
     val lecture get() = this == LECTURE || stable || online
     val stable get() = this == STABLE || contextJoin
     val contextJoin get() = this == CONTEXT || this == VOX || adaptive

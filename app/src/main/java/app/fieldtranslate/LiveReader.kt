@@ -61,6 +61,11 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
         setOnClickListener { if (pacer.paused) resume() else pause() }
         column.addView(this,LinearLayout.LayoutParams(-1,-2))
     }
+    private val draft = ui.label(column,"",13,false,Ink.soft).apply {
+        visibility=View.GONE
+        maxLines=1
+        ellipsize=android.text.TextUtils.TruncateAt.END
+    }
     private val actions = ui.row(column)
     private val freeze = ui.button(actions,"자막 멈춤") {
         if (pacer.paused) resume() else pause()
@@ -87,6 +92,12 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
 
     private fun controls() {
         val p = pacer.current
+        val provisional=feed?.draft.orEmpty()
+        val showDraft=provisional.isNotBlank() && !pacer.paused && ListeningService.active &&
+            (feed?.last ?: 0L)==(p?.line?.id ?: 0L) && (p==null || p.index==p.total)
+        val label=if (showDraft) "번역 중 · $provisional" else ""
+        if (draft.text != label) draft.text=label
+        draft.visibility=if (showDraft) View.VISIBLE else View.GONE
         val unread = (feed?.last ?: 0)-(p?.line?.id ?: 0)
         val pauseLabel = when {
             !pacer.paused -> "자막 멈춤"
@@ -162,7 +173,9 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
         if (source != null && !pacer.paused && width > 0) {
             if (source.last > received) {
                 for (line in source.after(received)) {
-                    pacer.add(line,pages(line.text.body.ifBlank { line.source },width))
+                    val message=line.text.body.ifBlank { line.source }
+                    val chunks=if (line.decision.startsWith("TOPIC_")) captionClauses(message) else listOf(message)
+                    pacer.add(line,chunks.flatMap { pages(it,width) })
                     received = line.id
                 }
             }

@@ -3,10 +3,61 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
+import com.google.gson.JsonParser;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ProviderTest {
+    @Test public void restrictedTrialOnlyAcceptsTwoExplicitLiveRoutes() {
+        assertTrue(Relay.Mode.SONIOX.accepts("14/live"));
+        assertTrue(Relay.Mode.SONIOX.accepts("16/live/BUSINESS"));
+        for (String route:List.of("15/live","14/normal","14/mock","16/live","16/mock/BUSINESS",
+                "14/live/GENERAL","16/live/USER_INPUT","16/live/GENERAL/extra","16/live/")) {
+            assertFalse(route,Relay.Mode.SONIOX.accepts(route));
+        }
+        assertEquals(Relay.Mode.SONIOX.slot("16/live/GENERAL"),Relay.Mode.SONIOX.slot("16/live/SOFTWARE"));
+        assertFalse(Relay.Mode.PAID.accepts("16/live/GENERAL"));
+        assertTrue(Relay.Mode.PAID.accepts("15/live"));
+        assertTrue(Relay.Mode.MOCK.accepts("16/mock/GENERAL"));
+        assertFalse(Relay.Mode.MOCK.accepts("16/live/GENERAL"));
+    }
+
+    @Test public void contextsAreFixedVocabularyOnly() {
+        var base=JsonParser.parseString(new Provider(true,(k,s)->{}).config());
+        assertFalse(base.getAsJsonObject().has("context"));
+        for (LectureTopic topic:LectureTopic.values()) {
+            var p=new Provider(true,topic,(k,s)->{});
+            var request=JsonParser.parseString(p.config()).getAsJsonObject();
+            var context=request.remove("context").getAsJsonObject();
+            assertEquals(base,request);
+            assertEquals(Set.of("general","terms","translation_terms"),context.keySet());
+            assertEquals(topic.count(),context.getAsJsonArray("translation_terms").size());
+            assertEquals(topic.domain,context.getAsJsonArray("general").get(0).getAsJsonObject().get("value").getAsString());
+            for (int i=0;i<topic.count();i++) {
+                assertEquals(topic.source(i),context.getAsJsonArray("terms").get(i).getAsString());
+                var pair=context.getAsJsonArray("translation_terms").get(i).getAsJsonObject();
+                assertEquals(topic.source(i),pair.get("source").getAsString());
+                assertEquals(topic.target(i),pair.get("target").getAsString());
+            }
+            assertThrows(IllegalArgumentException.class,()->new Provider(false,topic,(k,s)->{}));
+        }
+    }
+
+    @Test public void provisionalTranslationIsIsolatedAndCleared() throws Exception {
+        var emitted=new ArrayList<String>();
+        try (Provider p=new Provider(true,LectureTopic.GENERAL,(k,s)->emitted.add(k+s))) {
+            p.event("""
+                {"tokens":[{"text":"unstable","is_final":false,"translation_status":"original"},
+                           {"text":"초안","is_final":false,"translation_status":"translation"}]}
+                """);
+            p.event("""
+                {"tokens":[{"text":"final","is_final":true,"translation_status":"original"},
+                           {"text":"확정","is_final":true,"translation_status":"translation"}]}
+                """);
+            assertEquals(List.of("6초안","2final","3확정","6"),emitted);
+        }
+    }
+
     @Test public void errorLogHasCategoriesOnly() {
         assertEquals("CREDIT_BALANCE_EXHAUSTED",Provider.category("credit_balance_exhausted sensitive"));
         assertEquals("PERMISSION",Provider.category("Missing permission for sensitive"));
