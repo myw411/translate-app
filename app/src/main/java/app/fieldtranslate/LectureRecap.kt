@@ -12,6 +12,47 @@ private val pause = Regex("""[.!?。？！]["”’)]*$""")
 private val spaceBeforeStop = Regex("""\s+([,.?!])""")
 private val politeEnding = Regex("""(?:니다|했어요|있어요|없어요|이에요|예요|됩니다|인데요|입니다)$""")
 private val skipPhrase = Regex("""^(?:네|아니요|맞습니다|그렇습니다|그렇죠|감사합니다|안녕하세요|고맙습니다|좋습니다|알겠습니다)[.!?]*$""")
+private val shortReply = Regex("""^(?:네|예|아니요|아뇨|맞아요|맞습니다|그렇습니다|아닙니다|가능합니다|불가능합니다|모릅니다|없습니다|있습니다)[.!]?$""")
+private val leadIn = Regex("""^(?:(?:음+|네|아|일단|우선|그러니까|글쎄요|사실|그건|그거|그것은|정말|아주|참)[,.\s]+){1,4}""")
+private val courtesy = Regex("""좋은 질문(?:입니다|이네요|이에요)|질문에 감사(?:합니다|드립니다)|좋은 질문을 (?:해 )?주셨(?:네요|습니다)|말씀드리자면|답변을 드리겠습니다|음+|글쎄요""")
+private val vague = Regex("""(?:(?:이야기할|말씀드릴|생각해 볼|얘기할) 수 있는 )?""" +
+    """(?:방향|가능성|방법|관점|부분|경우|측면|이야기|할 말)(?:이|가|은|는|들이)? """ +
+    """(?:(?:아주|정말|참|꽤|너무|여러 가지|몇 가지|여러) ){0,3}(?:많|다양하|있)(?:습니다|아요|죠|어요|네요|는데요|지요|습니다만|거든요|다)""")
+private val elaboration = Regex("""^(?:예를 들어|구체적으로|그래서|왜냐하면|그 이유는|따라서|첫째|첫 번째|둘째|두 번째|특히|즉[, ]|하지만|다만|또한|이를 위해)""")
+private fun String.isQuestion() = endsWith('?') || endsWith('？')
+private fun String.isOpening(): Boolean {
+    if (shortReply.matches(this)) return false
+    val body = removeSuffix(".").trimEnd('!',',','…').replaceFirst(leadIn,"")
+    return skipPhrase.matches(this) || courtesy.matches(body) || vague.matches(body)
+}
+
+/** No speaker identity is available. Only quote nearby sentences, never infer an answer. */
+private fun exchange(lines: List<String>): List<String> {
+    var short = emptyList<String>()
+    for ((i,q) in lines.withIndex()) {
+        if (!q.isQuestion() || q.length !in 5..145) continue
+        val answer = mutableListOf<String>()
+        for (j in i+1..minOf(lines.lastIndex,i+5)) {
+            val s = lines[j]
+            if (s.isBlank() || s.isQuestion()) break
+            if (s.isOpening()) {
+                if (answer.isNotEmpty()) break
+                continue
+            }
+            val last = answer.lastOrNull()
+            if (last != null && !elaboration.containsMatchIn(s) && !last.endsWith("는데요.")) break
+            if (s.length < 4 && !shortReply.matches(s) && s.none(Char::isDigit)) break
+            if (answer.sumOf { it.length + 1 } + s.length > 260) break
+            answer.add(s)
+            if (answer.size == 2) break
+        }
+        if (answer.isEmpty()) continue
+        val pair = listOf(q,answer.joinToString(" "))
+        if (!shortReply.matches(pair.last())) return pair
+        if (short.isEmpty()) short = pair
+    }
+    return short
+}
 private val term = Regex("""[가-힣A-Za-z0-9]{2,}""")
 private val particle = Regex("""(?:에서|으로|은|는|이|가|을|를|의|에|와|과)$""")
 private val common = setOf("그리고","하지만","합니다","있습니다","우리는","저희는","제가","이것은","것입니다","그러니까","그래서")
@@ -48,11 +89,10 @@ internal fun recap(card: List<Entry>): LectureRecap {
         if (politeEnding.containsMatchIn(body) || pending.length > 1500) flush()
     }
     flush()
-    fun String.isQuestion() = endsWith('?') || endsWith('？')
-    val pair = lines.zipWithNext().firstOrNull { (q,a) ->
-        q.isQuestion() && q.length >= 5 && a.isNotBlank() && !a.isQuestion() && q.length + a.length <= 230
-    }?.toList().orEmpty()
-    val choices = lines.filter { it.length >= 6 && !skipPhrase.matches(it) && !it.isQuestion() && it !in pair }.distinct()
+    val pair = exchange(lines)
+    val quoted = pair.lastOrNull()?.let { sentences(it) }.orEmpty()
+    val choices = lines.filter { it.length >= 6 && !it.isOpening() && !shortReply.matches(it) &&
+        !it.isQuestion() && it !in quoted }.distinct()
     val words = choices.map { line ->
         term.findAll(line.lowercase()).map { it.value }.filterNot { it in common }
             .map { if (it.length >= 3) it.replace(particle,"") else it }.toSet()
