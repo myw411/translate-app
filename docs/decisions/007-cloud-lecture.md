@@ -14,3 +14,19 @@
 동일한 합성 영어 6문장을 원래 음량, 작은 음량, 연속 발화로 나눠 13·14·15번에서 비교한다. 입력 동일성과 영어 오류, 기술 용어, 수치와 부정 관계, 첫 한국어와 마지막 처리 시각을 확인한다. 실제 스피커 시험은 직접 재생하며 별도로 해석한다. 영문 음성인식 확정 시각이 없는 서비스에 오프라인 인식 지연값을 대입하지 않는다.
 
 현장 단독 사용을 위한 인증 서버 운영과 키 배포는 별도 판단이 필요하다.
+
+## PC 시험 절차
+
+1. 기존 디버그 앱을 같은 서명으로 업데이트한다. PC에서 JDK 17 이상, Android SDK, PowerShell을 사용한다. 저장소 루트에서 `./gradlew :relay:installDist :relay:test :app:testDebugUnitTest :app:assembleDebug`로 준비한다. 중계 프로그램은 [Gson 2.11.0](https://github.com/google/gson/tree/gson-parent-2.11.0)과 JDK의 WebSocket을 사용한다.
+2. 사전에 허용된 합성 영어 시험 자료 6개를 PC와 기기의 통역 앱 시험 공간에 준비한다. 기기에서 SHA-256 값이 PC와 일치하는 것만 사용한다. 각 음량을 만들고 16 kHz 단일 채널을 100ms 간격으로 공급한다. 13~15번 모두 같은 입력 보정을 사용하고, 15번만 PC에서 24 kHz로 변환한다.
+3. 본인이 승인한 한 대만 선택한다. `./relay/run.ps1 -Serial <선택한 기기> -Mode mock`은 무음 데이터와 고정 응답을 사용한다. PC의 로컬 중계와 앱 사이의 통신 경로 및 자막 조립만 검증한다. 실제 품질을 추정할 수 없다.
+4. 실제 음성 외부 전송과 과금을 확인한 경우에만 `-Mode paid`로 실행한다. PC에서 [Soniox 미국 프로젝트](https://docs.soniox.com/console)와 [OpenAI API 프로젝트](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)의 키를 각각 해당 칸에 입력한다. 키를 명령행이나 메신저에 입력하지 않는다. 합성음 비교 시작 버튼으로 13번의 오프라인 비교와 14·15번의 유료 호출을 시작한다.
+5. 합성음은 업체별 조건당 최대 30초, 직접 듣기는 업체별 한 번에 최대 270초다. 직접 듣기는 매번 휴대폰에서 PC의 일회용 숫자 코드를 입력하고 전송을 승인해야 한다. 두 업체를 동시에 연결하지 않는다. 음성 입력을 멈춘 다음 서버의 마지막 자막까지 기다린다. 원문과 번역이 완전히 대응하지 않을 수 있으므로 **원문 보기**와 기록에서 주변 내용도 확인한다.
+6. PC 창을 닫으면 프로그램이 종료된다. 실행 스크립트가 자신이 만든 ADB 역방향 매핑을 해제한다. 기존 매핑은 교체하지 않는다. 연결이 중단된 경우 해제 확인이 필요하다. 앱에서 새 조합이 선택돼 있어도 승인과 중계가 없으면 외부 통역을 시작하지 않는다.
+
+## 근거와 제한
+
+- [Soniox WebSocket](https://docs.soniox.com/api-reference/stt/websocket-api)은 영어 힌트와 단방향 한국어 번역을 요청한다. 확정된 원문과 번역 토큰만 사용한다. [Soniox 요금](https://soniox.com/pricing)은 실제 토큰에 따라 달라진다.
+- [OpenAI Realtime Translation](https://developers.openai.com/api/docs/guides/realtime-translation)은 한국어 출력과 비교용 영어 [원문 전사](https://developers.openai.com/api/reference/resources/realtime/translation-server-events)를 요청한다. 전사 결과는 별도 모델의 출력이다. 번역 모델 내부의 인식 내용으로 해석할 수 없다. 반환된 합성 음성은 재생하거나 저장하지 않는다.
+- 기준 시험에는 사용자 지정 전문용어를 업체로 보내지 않는다. 온라인 음성은 PC와 외부 업체에서 처리한다. 개인 기록과 키는 결과 보고서에 넣지 않는다.
+- 온라인 경로에는 연결 및 전송 시간이 추가된다. 동일한 녹음의 시작부터 처음 읽을 수 있는 자막까지의 시간과 마지막 음성 공급 이후 남은 처리 시간을 구분한다. 외부 처리 비용과 서비스 이용 가능 여부는 각 프로젝트의 설정을 확인한다.
