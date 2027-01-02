@@ -41,7 +41,7 @@ internal class CameraPage(
     private val worker = Executors.newSingleThreadExecutor()
     private val main = ContextCompat.getMainExecutor(activity)
     private var device: ProcessCameraProvider? = null
-    private var version = 0
+    @Volatile private var version = 0
     private var open = false
     private var live = false
     private var permissionPending = false
@@ -592,7 +592,8 @@ internal class CameraPage(
         val cache = mutableMapOf<String,String>()
         val count = if (live) minOf(units.size,5) else units.size
         translationRunning = true
-        if (!live) caption.text = "번역 중…"
+        val deadline = android.os.SystemClock.elapsedRealtime()+15000L
+        if (!live) caption.text = "기기에서 번역 중…"
         fun next(i: Int) {
             if (ticket != version) return
             if (i == count) {
@@ -610,6 +611,26 @@ internal class CameraPage(
                 return
             }
             val masked = if (keepNames) protectNames(phrase) else ProtectedPhrase(phrase,emptyList())
+            fun accept(answer: String) {
+                cache[phrase] = answer
+                answers.add(answer)
+                if (!live && i%3 == 0) caption.text = ctx.getString(R.string.ocr_working,answers.joinToString("\n"))
+                next(i+1)
+            }
+            if (!live) {
+                val draft: ((String) -> Unit)? = if (i != 0) null else { line ->
+                    main.execute {
+                        if (ticket == version && translationRunning && answers.isEmpty())
+                            caption.text = ctx.getString(R.string.photo_draft,line)
+                    }
+                }
+                Translations.photo(ctx,translator,phrase,masked,deadline,draft) { ticket != version }
+                    .addOnCompleteListener { result ->
+                        if (ticket != version) return@addOnCompleteListener
+                        accept(if (result.isSuccessful) result.result.saved() else "[번역 실패 · 원문 확인] $phrase")
+                    }
+                return
+            }
             fun request(input: ProtectedPhrase) {
                 Translations.translate(ctx,translator,false,input.input).addOnCompleteListener { result ->
                     if (ticket != version) return@addOnCompleteListener
@@ -619,10 +640,7 @@ internal class CameraPage(
                             request(ProtectedPhrase(phrase,emptyList()))
                             return@addOnCompleteListener
                         }
-                        cache[phrase] = restored
-                        answers.add(restored)
-                        if (!live && i%3 == 0) caption.text = ctx.getString(R.string.ocr_working,answers.joinToString("\n"))
-                        next(i+1)
+                        accept(restored)
                     } else {
                         translationRunning = false
                         lastRead = ""

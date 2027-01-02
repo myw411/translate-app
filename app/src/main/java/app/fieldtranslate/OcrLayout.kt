@@ -24,7 +24,7 @@ internal fun paragraphs(lines: List<PrintedLine>): List<String> {
             timeLabel.matches(word) || timeLabel.matches(prev.text.trim()) ||
             bullet.containsMatchIn(word) || prev.text.trimEnd().lastOrNull() in listOf('.','!','?',':') ||
             out.last().length + word.length > 290
-        if (split) out.add(word) else out[out.lastIndex] += " $word"
+        if (split) out.add(word) else out[out.lastIndex] = joinWrap(out.last(),word)
         previous = line
     }
     return out
@@ -47,7 +47,20 @@ internal fun isPassage(lines: List<PrintedLine>): Boolean {
         if (count >= 6) dense++
         endings += sentenceEnd.findAll(value).count()
     }
-    return words >= 38 && endings >= 1 && (dense >= 2 || endings >= 3 || lines.size == 1)
+    if (words >= 38 && endings >= 1 && (dense >= 2 || endings >= 3 || lines.size == 1)) return true
+    // A brief product description can span two OCR blocks. Keep adjacent signs independent.
+    if (words < 9 || endings == 0) return false
+    if (lines.size == 1) return endings >= 2
+    return lines.zipWithNext().any { (a,b) ->
+        val left = a.text.trim()
+        val right = b.text.trim()
+        val height = maxOf(a.height,b.height,1)
+        b.top-a.top in 1..(2*height) && kotlin.math.abs(a.x-b.x) <= height &&
+            !bullet.containsMatchIn(left) && !bullet.containsMatchIn(right) &&
+            !timeLabel.matches(left) && !timeLabel.matches(right) &&
+            proseWord.findAll(left).count() >= 4 && left.lastOrNull() !in ".!?:".toList() &&
+            (right.firstOrNull()?.let { it.isLowerCase() || it.isDigit() } == true || connective.containsMatchIn(left))
+    }
 }
 
 private fun joinWrap(left: String,right: String): String = when {
@@ -68,6 +81,7 @@ internal fun passageParagraphs(lines: List<PrintedLine>): List<String> {
         val split = prev == null || line.top <= prev.top || line.top - prev.top > 2.5 * h ||
             kotlin.math.abs(line.x-prev.x) > 3 * h || bullet.containsMatchIn(value) ||
             timeLabel.matches(value) || timeLabel.matches(prev.text.trim()) ||
+            prev.text.trimEnd().endsWith(':') ||
             (prev.block != line.block && prev.text.trim().split(' ').size <= 3 &&
                 value.first().isUpperCase() && !connective.containsMatchIn(prev.text))
         if (split) result.add(value) else result[result.lastIndex] = joinWrap(result.last(),value)

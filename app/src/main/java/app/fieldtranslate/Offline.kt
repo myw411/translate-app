@@ -1,6 +1,7 @@
 package app.fieldtranslate
 
 import android.content.Context
+import android.os.SystemClock
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.nl.translate.Translator
@@ -122,6 +123,38 @@ internal object Translations {
             loaded?.close()
             loaded = null
             fallback = false
+        }
+    }
+    /** Still images only. Share the on-device decoder, yielding to an active lecture. */
+    fun photo(context: Context, ml: Translator, source: String, phrase: ProtectedPhrase,
+              deadline: Long, preview: ((String) -> Unit)? = null,
+              stale: () -> Boolean): Task<CaptionChoice> {
+        val app = context.applicationContext
+        return Tasks.call(worker) {
+            check(!stale())
+            val terms = dictionary ?: loadGlossary(app).also { dictionary = it }
+            val policy = LectureText(terms)
+            policy.direct(source)?.let { return@call CaptionChoice(it,"용어집") }
+            fun candidate(input: ProtectedPhrase): CaptionChoice? {
+                fun stop() = stale() || ListeningService.active || SystemClock.elapsedRealtime() >= deadline
+                val quick = try { input.restore(Tasks.await(ml.translate(input.input))) } catch (_: Exception) { null }
+                check(!stale())
+                val reviewed = if (stop() || !File(offlineDir(app),"en/tokenizer_target.json").isFile) null
+                    else try {
+                        if (preview != null && quick != null) {
+                            val draft = policy.choose(source,quick,null)
+                            if (draft.body.isNotBlank() && draft.warning.isBlank()) preview(draft.body)
+                        }
+                        val model = engine(app,false)
+                        // Cold model loading is charged to the photo budget, not to a sentence.
+                        val until = SystemClock.elapsedRealtime()+2600L
+                        input.restore(model.translate(input.input) { stop() || SystemClock.elapsedRealtime() >= until })
+                    } catch (_: Exception) { null }
+                check(!stale())
+                return policy.choose(source,quick,reviewed).takeIf { it.body.isNotBlank() }
+            }
+            candidate(phrase) ?: (if (phrase.names.isNotEmpty()) candidate(ProtectedPhrase(source,emptyList())) else null)
+                ?: error("사진 문장 번역 실패")
         }
     }
     fun translate(context: Context, ml: Translator, korean: Boolean, value: String,
