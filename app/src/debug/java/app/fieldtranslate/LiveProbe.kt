@@ -15,11 +15,17 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                          private val report: (Array<out Any>) -> Unit) {
     private fun row(vararg fields: Any) = report(fields)
 
-    fun run(liveOnly: Boolean) {
+    private fun digest(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun run(liveOnly: Boolean, ticket: String = "", approved: String = "") {
+        if (ticket.isNotEmpty()) check(approved.matches(Regex("[a-f0-9]{384}")))
         val clips = (0..5).map { i ->
             val file = File(samples,"en$i.pcm")
             check(file.length() in 3200L..640000L)
-            val bytes = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val source=file.readBytes()
+            if (ticket.isNotEmpty()) check(digest(source)==approved.substring(i*64,i*64+64))
+            val bytes = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             ShortArray(bytes.remaining()).also { bytes.get(it) }
         }
         val normal = clips.fold(ShortArray(6400)) { track, clip -> track + clip + ShortArray(17600) }
@@ -30,6 +36,8 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
             check(first >= 0 && last >= first)
             track + clip.copyOfRange(maxOf(0,first-640),minOf(clip.size,last+641))
         } + ShortArray(24000)
+        val tracks=listOf("normal" to normal,"quiet" to quiet,"continuous" to continuous)
+        check(tracks.all { it.second.size<=BridgeWire.FIXTURE_LIMIT*16000 })
         val terms = loadGlossary(ctx,true)
         translator(false).use { ml ->
             for (profile in listOf(Profile.CONTEXT,Profile.ADAPTIVE,Profile.LIVE)) {
@@ -45,18 +53,24 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                 val live = profile == Profile.LIVE
                 val id = profile.ordinal+1
                 val glossary = loadGlossary(ctx,live)
-                for ((name,pcm) in listOf("normal" to normal,"quiet" to quiet,"continuous" to continuous)) {
+                for ((name,pcm) in tracks) {
                     val raw = ByteBuffer.allocate(pcm.size*2).order(ByteOrder.LITTLE_ENDIAN)
                     raw.asShortBuffer().put(pcm)
                     val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw.array())
                         .joinToString("") { "%02x".format(it) }
                     row("pcm",id,name,hash,pcm.size)
                     val clock = SpeechClock()
+                    var start=0L
+                    var first=0L
+                    var last=0L
                     val closed = CountDownLatch(1)
                     val pipe = LecturePipeline(terms,
                         fast = { Tasks.await(ml.translate(it),2200,TimeUnit.MILLISECONDS) },
                         review = { input, deadline, done -> Translations.review(ctx,input,deadline,done,profile) },
-                        display = {},
+                        display = {
+                            last=monotonicMs()
+                            if (first==0L) first=last
+                        },
                         save = { line -> row("live",id,name,line.id,line.asrMs,line.queueMs,line.delayMs,
                             line.joinDelayMs,line.text.engine,line.decision,line.source,line.text.body,line.text.warning) },
                         budgetMs=profile.reviewMs,profile=profile)
@@ -64,7 +78,7 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                         speechEngine(ctx,false,true,glossary,clock,
                             { s,final -> pipe.acceptTimed(s,final,clock) }).use { engine ->
                             var maxLate = 0L
-                            val start = monotonicMs()
+                            start = monotonicMs()
                             SpeechInput(engine,live,profile.boost,clock).use { input ->
                                 for (i in pcm.indices step 1600) {
                                     val end = minOf(i+1600,pcm.size)
@@ -81,9 +95,59 @@ internal class LiveProbe(private val ctx: Context, private val samples: File,
                         pipe.finish { closed.countDown() }
                         check(closed.await(30,TimeUnit.SECONDS))
                     }
+                    row("delivery",id,name,first-start,last-start-pcm.size/16)
                 }
             }
             Translations.clear()
         }
+        if (ticket.isNotEmpty()) for (profile in listOf(Profile.SONIOX,Profile.OPENAI)) {
+            for ((name,pcm) in tracks) {
+                try {
+                    online(profile,name,pcm,ticket)
+                } catch (_: Exception) {
+                    row("blocked",profile.ordinal+1,name)
+                    break
+                }
+            }
+        }
+    }
+
+    fun mock(ticket: String) {
+        for (profile in listOf(Profile.SONIOX,Profile.OPENAI)) {
+            val output=online(profile,"mock",ShortArray(4800),ticket)
+            check(output.single().source=="A simple test.")
+            check(output.single().text.body=="시험 문장입니다.")
+            row("cloud",profile.ordinal+1,"mock-ok")
+        }
+    }
+
+    private fun online(profile: Profile,name: String,pcm: ShortArray,ticket: String): List<LectureLine> {
+        val id=profile.ordinal+1
+        val bytes=ByteBuffer.allocate(pcm.size*2).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asShortBuffer().put(pcm)
+        row("pcm",id,name,digest(bytes.array()),pcm.size)
+        val output=mutableListOf<LectureLine>()
+        OnlineLecture.open(profile,name,ticket) { line -> output.add(line) }.use { engine ->
+            val start=monotonicMs()
+            var maxLate=0L
+            val clock=SpeechClock()
+            SpeechInput(engine,true,true,clock).use { input ->
+                for (i in pcm.indices step 1600) {
+                    val end=minOf(i+1600,pcm.size)
+                    val block=pcm.copyOfRange(i,end)
+                    val target=start+end/16
+                    SystemClock.sleep(maxOf(0L,target-monotonicMs()))
+                    maxLate=maxOf(maxLate,monotonicMs()-target)
+                    input.accept(block,block.size)
+                }
+            }
+            val ready=output.filter { it.text.body.isNotBlank() }
+            check(ready.isNotEmpty())
+            row("audio",id,name,clock.maxWait,maxLate,monotonicMs()-start-pcm.size/16)
+            row("delivery",id,name,ready.first().readyAt-start,ready.last().readyAt-start-pcm.size/16)
+            for (line in output) row("live",id,name,line.id,-1,-1,-1,-1,profile.provider,
+                "STREAM",line.source,line.text.body,line.text.warning)
+        }
+        return output
     }
 }

@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
                 else { korean = !korean; voicePage() }
             }
             sessionField(body)
-            if (selected == Profile.LIVE && !talk && !korean) {
+            if ((selected == Profile.LIVE || selected.online) && !talk && !korean) {
                 liveReader = LiveReader(u,body)
                 renderCaptions()
             } else {
@@ -297,6 +297,7 @@ class MainActivity : ComponentActivity() {
                 gap(lines,12)
             }
             label(body,if (talk) "화면을 떠나면 중지 · 확인한 문답만 저장"
+                else if (selected.online) selected.provider+" · PC 경유 유료 전송 · 최대 4분 30초"
                 else "강의는 다른 화면에서도 계속 듣고 자동 저장합니다",13,false,Ink.soft)
             toggle = button(body,if (ListeningService.active) "듣기 중지" else "듣기 시작",true,Icon.MIC) {
                 if (ListeningService.active) stopListening() else requestListening()
@@ -343,7 +344,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestListening() {
         if (requestMic || ListeningService.active) return
-        if (!ready) return u.toast("번역 모델이 준비된 뒤 시작하세요.")
+        if (!ready && !(Profile.selected(this).online && !talk && !korean)) return u.toast("번역 모델이 준비된 뒤 시작하세요.")
         requestMic = true
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) checkNotifications()
         else micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -366,6 +367,43 @@ class MainActivity : ComponentActivity() {
         }
         requestMic = false
         startOnResume = false
+        val selected = Profile.selected(this)
+        if (selected.online && !talk && !korean) {
+            val field = EditText(this).apply {
+                hint = "PC의 시험 코드 10자리"
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                filters = arrayOf(android.text.InputFilter.LengthFilter(10))
+                isSaveEnabled = false
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
+            val dialog = android.app.AlertDialog.Builder(this)
+                .setTitle(selected.provider+" · 유료 온라인 강의")
+                .setMessage("이번 듣기 동안 주변 소리를 포함한 마이크 음성이 연결된 PC를 거쳐 "+
+                    selected.provider+"로 전송됩니다. 화면을 떠나도 계속되며 듣기 중지 또는 최대 4분 30초 후 종료합니다. "+
+                    "영어와 한국어는 통역 앱에 저장합니다. API 키는 여기에 입력하지 마세요.")
+                .setView(field)
+                .setNegativeButton("취소",null)
+                .setPositiveButton("전송 동의 후 듣기",null).create()
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.show()
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val consent = OnlineConsent(selected,field.text.toString())
+                if (!consent.valid(Profile.selected(this),talk,korean)) {
+                    field.error = "PC에 표시된 이번 시험 코드를 확인하세요."
+                } else if (page=="voice" && !ListeningService.active &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    field.text.clear()
+                    dialog.dismiss()
+                    beginListening(consent)
+                }
+            }
+            return
+        }
+        beginListening(null)
+    }
+
+    private fun beginListening(consent: OnlineConsent?) {
+        OnlineGate.allow(consent)
         session = visitName()
         titleField.setText(session)
         status.text = getString(R.string.ready)
@@ -374,6 +412,7 @@ class MainActivity : ComponentActivity() {
             startForegroundService(Intent(this, ListeningService::class.java)
                 .putExtra("talk",talk).putExtra("korean",korean).putExtra("session",session))
         } catch (_: RuntimeException) {
+            OnlineGate.allow(null)
             ListeningService.conversationAllowed = false
             u.toast("마이크를 시작하지 못했습니다. 권한을 확인하세요.")
         }
@@ -382,6 +421,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopListening() {
+        OnlineGate.allow(null)
         ListeningService.conversationAllowed = false
         startService(Intent(this,ListeningService::class.java).setAction(ListeningService.STOP))
     }

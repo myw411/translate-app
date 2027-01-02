@@ -12,6 +12,7 @@ internal class LiveFeed(private var record: ((DisplayEvent) -> Unit)?) {
     @Volatile var last = 0L
         private set
     @Volatile var overloaded = false
+    @Volatile var problem: String? = null
     private var visible: Page? = null
     private var first = 0L
     private var lastPage = 0L to 0

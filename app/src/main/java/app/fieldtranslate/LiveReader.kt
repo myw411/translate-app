@@ -99,7 +99,7 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
         freeze.isEnabled = p != null
         detail.isEnabled = p != null
         val warning = p?.line?.text?.warning.orEmpty()
-        val hint = when {
+        val hint = feed?.problem ?: when {
             pacer.paused && ListeningService.active -> "자막 멈춤 · 듣기와 기록은 계속됩니다"
             pacer.paused -> "자막 멈춤 · 이전 자막은 위에서 확인하세요"
             feed?.overloaded == true -> "음성 처리 지연 · 일부 소리가 빠질 수 있어요"
@@ -111,7 +111,7 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
         }
         if (status.text != hint) {
             status.text = hint
-            status.setTextColor(if (warning.isBlank()) Ink.blue else Ink.red)
+            status.setTextColor(if (warning.isBlank() && feed?.problem == null) Ink.blue else Ink.red)
         }
     }
 
@@ -154,7 +154,7 @@ internal class LiveReader(private val ui: Ui, parent: LinearLayout) {
             updateHistory()
         }
         if (pacer.current == null) {
-            val prompt = if (source == null && !ListeningService.active)
+            val prompt = if (source == null && !ListeningService.active && !ListeningService.caption.startsWith("듣기 중단"))
                 "듣기 시작을 누르면 번역이 표시됩니다." else ListeningService.caption
             if (latest.text != prompt) latest.text = prompt
         }

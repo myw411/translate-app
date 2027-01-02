@@ -58,6 +58,14 @@ class ListeningService : Service() {
         }
         if (active) return START_NOT_STICKY
         val requestedTalk = intent.getBooleanExtra("talk",false)
+        val selected = Profile.selected(this)
+        val korean = intent.getBooleanExtra("korean",false)
+        val approval = OnlineGate.take(selected,requestedTalk,korean)
+        if (selected.online && !requestedTalk && approval == null) {
+            caption = "듣기 중단 · 이번 전송을 직접 확인해 주세요."
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (requestedTalk && !conversationAllowed) {
             stopSelf(startId)
             return START_NOT_STICKY
@@ -72,7 +80,8 @@ class ListeningService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), options)
         val notification = Notification.Builder(this, channel)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (requestedTalk) "대화 · 듣는 중" else "강의 · 듣는 중").setContentIntent(open)
+            .setContentTitle(if (requestedTalk) "대화 · 듣는 중" else if (approval!=null)
+                selected.provider+" · PC 경유 음성 전송" else "강의 · 듣는 중").setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "중지", stop).build())
             .build()
@@ -89,8 +98,7 @@ class ListeningService : Service() {
         liveFeed = null
         lectureLines = emptyList()
         original = ""
-        caption = "기기 내 음성 모델을 여는 중…"
-        val korean = intent.getBooleanExtra("korean", false)
+        caption = if (approval!=null) "PC와 온라인 통역 연결 중…" else "기기 내 음성 모델을 여는 중…"
         koreanInput = korean
         turn++
         val session = intent.getStringExtra("session") ?: "현장 대화"
@@ -100,16 +108,15 @@ class ListeningService : Service() {
             answer = ""
         }
         visit = session
-        capture.execute { listen(korean, session) }
+        capture.execute { listen(korean, session,selected,approval) }
         return START_NOT_STICKY
     }
 
     @SuppressLint("MissingPermission")
-    private fun listen(korean: Boolean, session: String) {
-        val profile = Profile.selected(this)
+    private fun listen(korean: Boolean, session: String,profile: Profile,approval: OnlineConsent?) {
         val client = translator(korean)
-        val live = profile == Profile.LIVE && !talk && !korean
-        val timing = if (live) SpeechClock() else null
+        val live = (profile == Profile.LIVE || approval!=null) && !talk && !korean
+        val timing = if (live && approval==null) SpeechClock() else null
         val journal = Journal(this)
         val revision = AtomicLong()
         val translation = Executors.newSingleThreadExecutor()
@@ -177,8 +184,8 @@ class ListeningService : Service() {
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             check(profile.available(this)) { "모델을 준비하거나 기존 방식을 선택하세요." }
             if (!permitted()) return
-            val hybrid = !conversation && !korean && profile.lecture
-            val terms = if (profile.terms) loadGlossary(this,live) else null
+            val hybrid = !conversation && !korean && profile.lecture && !profile.online
+            val terms = if (profile.terms && approval==null) loadGlossary(this,live) else null
             if (hybrid) {
                 pipeline = LecturePipeline(loadGlossary(this,true),
                     fast = { Tasks.await(client.translate(it),2200,java.util.concurrent.TimeUnit.MILLISECONDS) },
@@ -200,7 +207,17 @@ class ListeningService : Service() {
                 Translations.warmLecture(this,profile)
             }
             val sink: CaptionSink = pipeline?.let { p -> { raw, final -> p.acceptTimed(raw,final,timing) } } ?: ::submit
-            speechEngine(this,korean,profile.modern,terms,timing,sink).use { recognizer ->
+            val engine = if (approval==null) speechEngine(this,korean,profile.modern,terms,timing,sink)
+                else OnlineLecture.open(profile,"live",approval.code) { line ->
+                    archiveLecture(line.time,line.source,line.text.saved(),line)
+                    original=line.source
+                    caption=line.text.body
+                    lectureLines=listOf(line)
+                    feed?.append(line)
+                    onCaption?.invoke()
+                }
+            engine.use { recognizer ->
+                if (!permitted()) return
                 val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(min > 0) { "마이크 입력 형식을 사용할 수 없습니다." }
                 // Keep reading 100 ms at a time, but absorb occasional slow native decoding steps.
@@ -211,11 +228,16 @@ class ListeningService : Service() {
                     if (permitted()) {
                         recorder.startRecording()
                         check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "마이크를 시작할 수 없습니다." }
-                        caption = "듣는 중…"
+                        caption = if (approval!=null) profile.provider+" · 듣는 중…" else "듣는 중…"
                     }
                     val buffer = ShortArray(1600)
+                    val startTick=monotonicMs()
+                    var blocks=0
                     while (permitted()) {
+                        if (approval!=null && (++blocks>BridgeWire.LIVE_LIMIT*10 ||
+                            monotonicMs()-startTick>=BridgeWire.LIVE_LIMIT*1000L)) break
                         val count = recorder.read(buffer, 0, buffer.size)
+                        if (approval!=null && !permitted()) break
                         if (conversation && !conversationAllowed) break
                         check(count > 0) { "마이크 입력이 중단되었습니다 ($count)." }
                         input.accept(buffer,count)
@@ -226,7 +248,9 @@ class ListeningService : Service() {
                 }
             }
         } catch (e: Exception) {
-            failure = "듣기 중단 · " + e.localizedMessage
+            failure = if (approval==null) "듣기 중단 · " + e.localizedMessage
+                else "듣기 중단 · PC 시험 코드와 API 연결을 확인하세요."
+            feed?.problem=failure
         } finally {
             running.set(false)
             fun closeSession() {

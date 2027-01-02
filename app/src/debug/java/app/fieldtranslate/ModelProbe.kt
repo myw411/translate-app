@@ -13,10 +13,14 @@ import java.nio.ByteOrder
 /** Debug only. Reads fixed PC-supplied fixtures. Does not open the microphone or the journal. */
 class ModelProbe : Instrumentation() {
     private var group = ""
+    private var fixture = ""
+    private var approvedSamples = ""
     private fun now() = SystemClock.elapsedRealtime()
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         group = arguments?.getString("group").orEmpty()
+        fixture = arguments?.getString("fixture").orEmpty()
+        approvedSamples = arguments?.getString("samples").orEmpty()
         start()
     }
     private fun row(vararg fields: Any) {
@@ -27,6 +31,14 @@ class ModelProbe : Instrumentation() {
         val dir = offlineDir(targetContext)
         val samples = File(dir,"samples")
         try {
+            if (group == "cloud" || group == "cloudMock") {
+                check(fixture.matches(Regex("[0-9a-f]{64}")))
+                val probe=LiveProbe(targetContext,samples) { fields -> row(*fields) }
+                if (group == "cloudMock") probe.mock(fixture)
+                else probe.run(true,fixture,approvedSamples)
+                finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })
+                return
+            }
             if (group == "live" || group == "liveOnly") {
                 LiveProbe(targetContext,samples) { fields -> row(*fields) }.run(group == "liveOnly")
                 finish(Activity.RESULT_OK,Bundle().apply { putString("summary","OK") })

@@ -1,0 +1,142 @@
+package app.fieldtranslate;
+
+import com.google.gson.*;
+import java.io.*;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import static app.fieldtranslate.BridgeWire.*;
+
+final class Provider implements WebSocket.Listener, AutoCloseable {
+    interface Sink { void emit(int kind,String value) throws IOException; }
+    private final boolean soniox;
+    private final Sink sink;
+    private final StringBuilder message=new StringBuilder();
+    private final CompletableFuture<Void> finished=new CompletableFuture<>();
+    private final CompletableFuture<Void> configured=new CompletableFuture<>();
+    private WebSocket ws;
+    private volatile boolean ending;
+    private short previous;
+    private boolean started;
+
+    Provider(boolean soniox, Sink sink) { this.soniox=soniox; this.sink=sink; }
+
+    String config() {
+        if (soniox) return """
+            {"model":"stt-rt-v6","audio_format":"pcm_s16le","sample_rate":16000,"num_channels":1,
+             "language_hints":["en"],"translation":{"type":"one_way","target_language":"ko"}}
+            """;
+        return """
+            {"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}},
+             "output":{"language":"ko"}}}}
+            """;
+    }
+
+    void open(char[] key) throws Exception {
+        URI url=URI.create(soniox ? "wss://stt-rt.soniox.com/transcribe-websocket"
+            : "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate");
+        var http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
+            .followRedirects(HttpClient.Redirect.NEVER).build();
+        var builder=http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10))
+            .header("Authorization","Bearer "+new String(key));
+        if (!soniox) builder.header("OpenAI-Safety-Identifier",UUID.randomUUID().toString());
+        ws=builder.buildAsync(url,this).get(12,TimeUnit.SECONDS);
+        ws.sendText(config(),true).get(3,TimeUnit.SECONDS);
+        if (!soniox) configured.get(8,TimeUnit.SECONDS);
+    }
+
+    // Convert continuous mono 16 kHz PCM16LE blocks to 24 kHz without resetting at chunk edges.
+    byte[] pcm24(byte[] block) {
+        if (block.length%4!=0) throw new IllegalArgumentException();
+        ByteBuffer src=ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer dst=ByteBuffer.allocate(block.length*3/2).order(ByteOrder.LITTLE_ENDIAN);
+        while (src.hasRemaining()) {
+            short a=src.getShort(), b=src.getShort();
+            if (!started) { previous=a; started=true; }
+            dst.putShort(previous);
+            dst.putShort((short)((previous+2*a)/3));
+            dst.putShort((short)((2*a+b)/3));
+            previous=b;
+        }
+        return dst.array();
+    }
+
+    void audio(byte[] pcm) throws Exception {
+        if (finished.isDone() || ending) throw new IOException();
+        if (soniox) ws.sendBinary(ByteBuffer.wrap(pcm),true).get(3,TimeUnit.SECONDS);
+        else {
+            String encoded=Base64.getEncoder().encodeToString(pcm24(pcm));
+            ws.sendText("{\"type\":\"session.input_audio_buffer.append\",\"audio\":\""+encoded+"\"}",true)
+                .get(3,TimeUnit.SECONDS);
+        }
+    }
+
+    void finish() throws Exception {
+        ending=true;
+        ws.sendText(soniox ? "" : "{\"type\":\"session.close\"}",true).get(3,TimeUnit.SECONDS);
+        finished.get(14,TimeUnit.SECONDS);
+    }
+
+    void event(String json) throws IOException {
+        JsonObject e=JsonParser.parseString(json).getAsJsonObject();
+        if (soniox) {
+            if (e.has("error_code") || e.has("error")) throw new IOException();
+            if (e.has("tokens")) {
+                StringBuilder en=new StringBuilder(), ko=new StringBuilder();
+                for (JsonElement entry:e.getAsJsonArray("tokens")) {
+                    JsonObject token=entry.getAsJsonObject();
+                    if (!token.has("is_final") || !token.get("is_final").getAsBoolean()) continue;
+                    String text=token.get("text").getAsString();
+                    if (text.equals("<end>") || text.equals("<fin>")) continue;
+                    boolean translated=token.has("translation_status")
+                        && "translation".equals(token.get("translation_status").getAsString());
+                    (translated?ko:en).append(text);
+                }
+                if (en.length()>0) sink.emit(EN,en.toString());
+                if (ko.length()>0) sink.emit(KO,ko.toString());
+            }
+            if (e.has("finished") && e.get("finished").getAsBoolean()) finished.complete(null);
+        } else {
+            String type=e.has("type") ? e.get("type").getAsString() : "";
+            switch (type) {
+                case "session.updated" -> configured.complete(null);
+                case "session.input_transcript.delta" -> sink.emit(EN,e.get("delta").getAsString());
+                case "session.output_transcript.delta" -> sink.emit(KO,e.get("delta").getAsString());
+                case "session.closed" -> finished.complete(null);
+                case "error","session.error" -> throw new IOException();
+                default -> { /* Translated audio is not played or retained. */ }
+            }
+        }
+    }
+
+    @Override public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+        try {
+            if (message.length()+data.length()>2_000_000) throw new IOException();
+            message.append(data);
+            if (last) {
+                event(message.toString());
+                message.setLength(0);
+            }
+            socket.request(1);
+        } catch (Exception ignored) { fail(); socket.abort(); }
+        return null;
+    }
+    private void fail() {
+        configured.completeExceptionally(new IOException());
+        finished.completeExceptionally(new IOException());
+    }
+    @Override public void onError(WebSocket socket,Throwable error) { fail(); }
+    @Override public CompletionStage<?> onClose(WebSocket socket,int status,String reason) { fail(); return null; }
+    @Override public void close() {
+        if (ws!=null) {
+            if (finished.isDone() && !finished.isCompletedExceptionally()) {
+                try { ws.sendClose(WebSocket.NORMAL_CLOSURE,"").get(1,TimeUnit.SECONDS); }
+                catch (Exception ignored) { ws.abort(); }
+            } else ws.abort();
+        }
+    }
+}
