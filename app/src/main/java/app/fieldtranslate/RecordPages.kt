@@ -574,7 +574,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             highlights.points.forEachIndexed { i,text -> block("핵심 " + (i+1),text) }
             if (highlights.exchange.isNotEmpty()) {
                 block("질문",highlights.exchange.first())
-                block("이어진 설명",highlights.exchange.last())
+                block("답변 발췌",highlights.exchange.last())
             } else if (highlights.points.isEmpty()) label(panel,highlights.lead)
             if (highlights.flagged) label(panel,"번역이 없거나 확인이 필요한 구간은 발췌에서 제외했습니다.",14,false,Ink.soft)
             val notes = card.map { it.tags.note }.filter(String::isNotBlank).distinct()
@@ -667,7 +667,10 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
         if (entry.subtitle.isNotBlank()) label(panel,entry.name,16,false,Ink.soft)
         if (entry.tags.company.isNotBlank()) label(panel,entry.tags.company)
         if (entry.tags.labels.isNotBlank()) label(panel,entry.tags.labels,14,true,Ink.blue)
+        if (entry.kind == "사진") photoPanel(panel,photoReading(entry.original,entry.result))
         if (entry.hasPhoto) {
+            gap(panel)
+            label(panel,"원본 사진",14,true,Ink.blue)
             val image = ImageView(activity).apply { adjustViewBounds = true }
             panel.addView(image,LinearLayout.LayoutParams(-1,-2))
             work({
@@ -696,7 +699,7 @@ internal class RecordPages(private val activity: ComponentActivity, private val 
             section("강의 발췌 · 원문과 번역",entry.original)
         } else if (entry.kind == "입력 묶음") {
             section("입력 번역 · 한국어와 영어",entry.original)
-        } else if (entry.kind != "메모") {
+        } else if (entry.kind != "메모" && entry.kind != "사진") {
             section("번역",entry.result.ifBlank { "미확인" })
             section(if (entry.hasPhoto) "사진 인식 원문" else "원문",entry.original)
         }

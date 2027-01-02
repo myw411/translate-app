@@ -42,6 +42,7 @@ internal data class Entry(
     val excerpt get() = when (kind) {
         "문답" -> "질문 $original / 답변 ${result.ifBlank { "미확인" }}"
         "메모" -> tags.note.ifBlank { "메모 추가 가능" }
+        "사진" -> photoReading(original,result).preview.ifBlank { original }
         "한→영", "입력 묶음", "강의 발췌" -> original
         else -> result.ifBlank { original }
     }
